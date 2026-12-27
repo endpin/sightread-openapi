@@ -41,6 +41,14 @@ pub mod proxy {
 }
 use proxy::Proxy;
 
+/// Name resolution with the backend's types.
+pub mod dns {
+    /// A resolver the host supplies; see
+    /// [`ClientBuilder::dns_resolver`](crate::ClientBuilder::dns_resolver).
+    pub use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+}
+use dns::Resolve;
+
 const FORBIDDEN: &[&str] = &[
     "host",
     "content-length",
@@ -86,7 +94,8 @@ enum DefaultServer {
 }
 
 /// Configure deadlines, explicit trust roots, origin-scoped core credentials, a
-/// default server or base URL, a default User-Agent, proxies and gzip decoding. The
+/// default server or base URL, a default User-Agent, proxies, a name resolver and gzip
+/// decoding. The
 /// backend restrictions cannot be disabled through this builder.
 pub struct ClientBuilder {
     inner: reqwest::ClientBuilder,
@@ -211,6 +220,24 @@ impl ClientBuilder {
         self
     }
 
+    /// Resolve host names with this resolver instead of the system's. The client
+    /// connects only to the addresses it returns, so a resolver can also leave out
+    /// addresses that the host does not want to reach. It is asked for each new
+    /// connection, for a redirect that the caller follows as for a first request. A
+    /// pooled connection is used again without a question.
+    ///
+    /// It is not asked for a URL with an IP address, nor for the exact host
+    /// `localhost`, which stays `127.0.0.1` and `::1`. For a request through a proxy
+    /// it resolves the proxy's name. The proxy resolves the destination.
+    ///
+    /// Its error, or an answer without an address, fails the connection, and the
+    /// request was not sent. The outcome's detail for an error is `DNS resolution
+    /// failed`, without the error's own text. A later call replaces the resolver.
+    pub fn dns_resolver(mut self, resolver: Arc<dyn Resolve>) -> Self {
+        self.inner = self.inner.dns_resolver(resolver);
+        self
+    }
+
     /// Build the configured native client without making a request.
     /// The first refused option's diagnostic is returned.
     pub fn build(self) -> Result<Client, Diagnostic> {
@@ -240,7 +267,7 @@ impl Client {
     /// cookies or proxy configuration, follow redirects or replay a started request;
     /// it uses a proxy only when the host supplies one with `ClientBuilder::proxy`.
     /// For direct connections, it resolves the exact host `localhost` to
-    /// `127.0.0.1` and `::1` without consulting the system resolver
+    /// `127.0.0.1` and `::1` without consulting a resolver
     /// ([RFC 6761 §6.3](https://www.rfc-editor.org/rfc/rfc6761#section-6.3)).
     /// Proven-never-serialized recovery is permitted within the request deadline.
     pub fn builder() -> ClientBuilder {
@@ -901,9 +928,10 @@ mod request_tests {
             }
         }
 
-        let mut builder = Client::builder();
-        builder.inner = builder.inner.dns_resolver(Arc::new(FailingResolver));
-        let client = builder.build().unwrap();
+        let client = Client::builder()
+            .dns_resolver(Arc::new(FailingResolver))
+            .build()
+            .unwrap();
         let doc = Document::parse(
             br#"{
                 "openapi": "3.1.0",

@@ -48,6 +48,7 @@ if kind == 'native':
         .user_agent("host/1.0")
         .user_agent(b"host/1.0".as_slice())
         .proxy(dynamic_openapi_client_reqwest::proxy::Proxy::custom(|_| None::<&str>))
+        .dns_resolver(None::<std::sync::Arc<dyn dynamic_openapi_client_reqwest::dns::Resolve>>.unwrap())
         .server(0)
         .base_url("https://api.example");
     let _: &[String] = p.credential_schemes();

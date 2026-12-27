@@ -1,5 +1,10 @@
 # Unreleased (0.0.0)
 
+- Add `ClientBuilder::dns_resolver` to the native companion, taking `dns::Resolve`, a re-export of
+  reqwest's trait, so a host can decide which addresses a name leads to. The client connects only to
+  those, also for a redirect that the caller follows. A URL with an IP address and `localhost` need no
+  resolver and do not ask it. Without this option the system resolver is used, as before.
+
 - **Changed request**, in OpenAPI 3.2: a form value or part has no content coding where only an entry
   of an ambiguous `anyOf` or `oneOf` names one. Such a keyword has an entry that gives the value no
   type (OAS 3.2.1 §4.24.4.2), as in
