@@ -1230,6 +1230,27 @@ struct Rules<'s> {
     nested: bool,
 }
 impl Rules<'_> {
+    /// A named 3.2 URL field carries the coded string as text.
+    fn coded_url_text(self, payload: &Payload<'_>, coded: bool) -> bool {
+        self.edition == Edition::OpenApi32
+            && !self.multipart
+            && coded
+            && matches!(payload, Payload::Value(v) if v.kind() == ValueKind::String)
+    }
+
+    /// Do not infer that a multipart description with its own structure
+    /// can be written as simple text. Apply this to every alternative.
+    fn simple_type(self, media: &crate::media::MediaType) -> bool {
+        !media.essence.starts_with("multipart/")
+            || (!self.nested
+                && media.parameter("boundary").is_none()
+                && !self.encoding.is_some_and(|entry| {
+                    ["encoding", "prefixEncoding", "itemEncoding"]
+                        .iter()
+                        .any(|key| entry.get(key).is_some())
+                }))
+    }
+
     fn items(
         self,
         work: &mut Work<'_>,
@@ -1823,27 +1844,14 @@ fn plan_one<'a>(
             work,
         );
     }
-    if parsed.essence.starts_with("multipart/") {
-        // A named 3.2 URL field carries a coded string as text. No boundary
-        // or inner encoding is needed to write the supplied characters.
-        let coded_url_text = edition == Edition::OpenApi32
-            && !multipart
-            && !rules.nested
-            && coding.is_some()
-            && matches!(payload, Payload::Value(v) if v.kind() == ValueKind::String)
-            && parsed.parameter("boundary").is_none()
-            && !rules.encoding.is_some_and(|entry| {
-                ["encoding", "prefixEncoding", "itemEncoding"]
-                    .iter()
-                    .any(|key| entry.get(key).is_some())
-            });
-        if !coded_url_text {
-            return Err(located(
-                source,
-                Code::UnsupportedMedia,
-                FormReason::StructuredMultipart,
-            ));
-        }
+    if parsed.essence.starts_with("multipart/")
+        && !(rules.coded_url_text(payload, coding.is_some()) && rules.simple_type(&parsed))
+    {
+        return Err(located(
+            source,
+            Code::UnsupportedMedia,
+            FormReason::StructuredMultipart,
+        ));
     }
     let binary_media = !parsed.is_json() && !parsed.essence.starts_with("text/");
     let mut transfer = None;
@@ -2126,7 +2134,7 @@ fn choose_part_media(
                 .is_none_or(|charset| charset == "utf-8");
             let codec = (
                 charset,
-                coded,
+                !rules.coded_url_text(payload, coded) || rules.simple_type(&key),
                 !coded && key.is_json(),
                 !coded && key.essence.starts_with("text/"),
             );

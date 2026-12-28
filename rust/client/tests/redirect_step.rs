@@ -1125,3 +1125,37 @@ fn a_key_the_paths_key_fixes_is_no_callers_credential() {
     assert!(left.credential_schemes().is_empty());
     assert_eq!(value(&left, "x-key"), None);
 }
+
+#[test]
+fn a_coded_query_field_uses_only_the_elected_grant() {
+    let document = Document::parse(r#"{
+        "openapi":"3.2.1", "servers":[{"url":"https://api.example"}],
+        "components":{"securitySchemes":{"key":{"type":"apiKey","in":"query","name":"ticket"}}},
+        "paths":{"/items":{"get":{"operationId":"items","security":[{"key":[]},{}],
+            "parameters":[{"name":"filter","in":"querystring","content":{"application/x-www-form-urlencoded":{
+                "schema":{"type":"object","properties":{"ticket":{"type":"string","contentEncoding":"base64"}}},
+                "encoding":{"ticket":{"contentType":"multipart/form-data"}}
+            }}}]}}}
+    }"#, None, Limits::default()).unwrap();
+    let operation = document.operation_id("items").unwrap();
+    let prepare = |selection, origin: &str| {
+        operation
+            .request()
+            .security(selection)
+            .querystring_fields("filter", [])
+            .credential("key", Credential::api_key("YWI=", vec![origin.to_owned()]))
+            .prepare()
+    };
+    let request = prepare(0, ORIGIN).unwrap();
+    assert_eq!(request.target(), "https://api.example/items?ticket=YWI%3D");
+    assert_eq!(
+        prepare(1, ORIGIN).unwrap().target(),
+        "https://api.example/items"
+    );
+    assert_eq!(
+        prepare(0, "https://other.example").unwrap_err().code(),
+        Code::CredentialOrigin
+    );
+    let error = follow(&request, 307, "https://other.example/moved?ticket=YWI%3D").unwrap_err();
+    credential_refusal(&error, "key");
+}

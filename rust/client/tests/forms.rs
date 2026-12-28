@@ -1962,3 +1962,44 @@ fn coded_url_text_does_not_choose_a_supported_alternative_by_order() {
         }
     }
 }
+
+#[test]
+fn a_coded_url_item_cannot_lend_its_coding_to_the_next_item() {
+    let prepare = |value, limits| {
+        let doc = document(
+            "3.2.1",
+            "application/x-www-form-urlencoded",
+            json!({
+                "v":{"type":"array","prefixItems":[{"type":"string","contentEncoding":"base64"}],"items":{"type":"string"}}
+            }),
+            json!({"v":{"contentType":"multipart/form-data"}}),
+            limits,
+        );
+        doc.operation_id("send")
+            .unwrap()
+            .request()
+            .form_fields([FormField::value("v", &value, Limits::default())
+                .unwrap()
+                .named_properties()])
+            .prepare()
+    };
+    assert!(prepare(json!(["YWI=", "YWI="]), Limits::default()).is_err());
+    let ok = prepare(
+        json!(["YWI="]),
+        Limits {
+            body_bytes: 8,
+            ..Limits::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(ok.body().unwrap().as_ref(), b"v=YWI%3D");
+    let err = prepare(
+        json!(["YWI="]),
+        Limits {
+            body_bytes: 7,
+            ..Limits::default()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(limit_kind(&err), LimitKind::BodyBytes);
+}
