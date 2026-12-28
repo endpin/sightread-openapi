@@ -1148,10 +1148,18 @@ fn a_coded_query_field_uses_only_the_elected_grant() {
     };
     let request = prepare(0, ORIGIN).unwrap();
     assert_eq!(request.target(), "https://api.example/items?ticket=YWI%3D");
-    assert_eq!(
-        prepare(1, ORIGIN).unwrap().target(),
-        "https://api.example/items"
-    );
+    assert_eq!(request.credential_schemes(), ["key"]);
+    // Supplying the whole query, even empty, retains its question mark.
+    let public = prepare(1, ORIGIN).unwrap();
+    let without_key = operation
+        .request()
+        .security(1)
+        .querystring_fields("filter", [])
+        .prepare()
+        .unwrap();
+    assert_eq!(public.target(), "https://api.example/items?");
+    assert_eq!(public.target(), without_key.target());
+    assert!(public.credential_schemes().is_empty());
     assert_eq!(
         prepare(0, "https://other.example").unwrap_err().code(),
         Code::CredentialOrigin
