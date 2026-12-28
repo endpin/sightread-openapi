@@ -1775,3 +1775,124 @@ fn nested_long_names_respect_the_emitted_metadata_budget() {
 
     assert_eq!(limit_kind(&d), LimitKind::FormMetadataBytes);
 }
+
+/// A content coding gives this URL field its own text. The name of a
+/// multipart type does not turn the text into another multipart message.
+#[test]
+fn coded_field_in_a_url_form_carries_text_under_a_multipart_type() {
+    const URL: &str = "application/x-www-form-urlencoded";
+    const MULTI: &str = "multipart/form-data";
+    let text = json!({"type":"string","contentEncoding":"base64"});
+    for types in [
+        MULTI.to_owned(),
+        format!("{MULTI}, {URL}"),
+        format!("{URL}, {MULTI}"),
+    ] {
+        for (schema, value, expected) in [
+            (text.clone(), json!("YWI="), "v=YWI%3D"),
+            (text.clone(), json!("+ /&=%"), "v=%2B+%2F%26%3D%25"),
+            (text.clone(), json!(""), "v="),
+            (
+                json!({"type":"array","items":text}),
+                json!(["YWI=", null, "x y"]),
+                "v=YWI%3D&v=x+y",
+            ),
+            (
+                json!({"type":"array","prefixItems":[{},text]}),
+                json!([null, "YWI="]),
+                "v=YWI%3D",
+            ),
+        ] {
+            let media = json!({"schema":{"type":"object","properties":{"v":schema}},
+                "encoding":{"v":{"contentType":types}}});
+            let spec = json!({"openapi":"3.2.1","servers":[{"url":"https://api.example"}],"paths":{"/send":{
+                "get":{"operationId":"query","parameters":[{"name":"filter","in":"querystring","content":{URL:media}}]},
+                "post":{"operationId":"body","requestBody":{"content":{URL:media}}}
+            }}});
+            let doc = Document::parse(spec.to_string(), None, Limits::default()).unwrap();
+            let field = || {
+                FormField::value("v", &value, Limits::default())
+                    .unwrap()
+                    .named_properties()
+            };
+            let body = doc
+                .operation_id("body")
+                .unwrap()
+                .request()
+                .form_fields([field()])
+                .prepare()
+                .unwrap_or_else(|e| {
+                    panic!("missing encoded text in URL body: {types} {value} {e:?}")
+                });
+            assert_eq!(body.body().unwrap().as_ref(), expected.as_bytes());
+            assert_eq!(content_type(&body), URL);
+            let query = doc
+                .operation_id("query")
+                .unwrap()
+                .request()
+                .querystring_fields("filter", [field()])
+                .prepare()
+                .unwrap_or_else(|e| panic!("missing encoded text in query: {types} {value} {e:?}"));
+            assert_eq!(
+                query.target(),
+                format!("https://api.example/send?{expected}")
+            );
+            assert!(query.body().is_none());
+        }
+    }
+}
+
+#[test]
+fn an_encoding_does_not_supply_a_multipart_boundary_or_a_media_choice() {
+    let form = "application/x-www-form-urlencoded";
+    let multi = "multipart/form-data";
+    let text = json!({"type":"string","contentEncoding":"base64"});
+    let value = |v: &str| Part::value(Value::from_serializable(v, Limits::default()).unwrap());
+    let prepare = |version, outer, inner, schema, part| {
+        let doc = document(
+            version,
+            outer,
+            json!({"v":schema}),
+            json!({"v":{"contentType":inner}}),
+            Limits::default(),
+        );
+        doc.operation_id("send")
+            .unwrap()
+            .request()
+            .form_fields([FormField::part("v", part).named_properties()])
+            .prepare()
+    };
+    let text_part = || value("YWI=");
+    for (version, outer, schema, part) in [
+        ("3.2.1", form, json!({"type":"string"}), text_part()),
+        (
+            "3.2.1",
+            form,
+            json!({"type":"object"}),
+            Part::value(Value::parse("{}", Limits::default()).unwrap()),
+        ),
+        ("3.2.1", form, text.clone(), Part::bytes(&b"YWI="[..])),
+        ("3.2.1", multi, text.clone(), text_part()),
+        ("3.1.2", form, text.clone(), text_part()),
+    ] {
+        assert!(
+            prepare(version, outer, multi, schema, part).is_err(),
+            "{version} {outer}"
+        );
+    }
+    let ask = |inner, part| prepare("3.2.1", form, inner, text.clone(), part);
+    assert_eq!(
+        ask("multipart/*", text_part()).unwrap_err().code(),
+        Code::AmbiguousSelection
+    );
+    assert_eq!(
+        ask("multipart/*", text_part().media_type("text/plain"))
+            .unwrap_err()
+            .code(),
+        Code::InvalidSelection
+    );
+    assert!(ask("multipart/mixed; charset=latin1", text_part()).is_err());
+    let supplied =
+        ask("multipart/*", text_part().media_type(multi)).expect("missing selected multipart text");
+    assert_eq!(supplied.body().unwrap().as_ref(), b"v=YWI%3D");
+}
