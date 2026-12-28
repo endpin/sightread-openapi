@@ -1160,10 +1160,12 @@ fn a_coded_query_field_uses_only_the_elected_grant() {
     assert_eq!(public.target(), "https://api.example/items?");
     assert_eq!(public.target(), without_key.target());
     assert!(public.credential_schemes().is_empty());
-    assert_eq!(
-        prepare(0, "https://other.example").unwrap_err().code(),
-        Code::CredentialOrigin
-    );
+    let refused = prepare(0, "https://other.example").unwrap_err();
+    assert_eq!(refused.code(), Code::CredentialOrigin);
     let error = follow(&request, 307, "https://other.example/moved?ticket=YWI%3D").unwrap_err();
     credential_refusal(&error, "key");
+    for diagnostic in [refused, error] {
+        let shown = format!("{diagnostic} {diagnostic:?}");
+        assert!(!shown.contains("YWI=") && !shown.contains("YWI%3D"));
+    }
 }

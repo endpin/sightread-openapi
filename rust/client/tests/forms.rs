@@ -2003,3 +2003,35 @@ fn a_coded_url_item_cannot_lend_its_coding_to_the_next_item() {
     .unwrap_err();
     assert_eq!(limit_kind(&err), LimitKind::BodyBytes);
 }
+
+#[test]
+fn a_nested_url_form_keeps_its_depth_limit_in_either_order() {
+    let prepare = |types: &str| {
+        let doc = document(
+            "3.2.1",
+            "multipart/form-data",
+            json!({"entry":{"type":"object","properties":{"v":{"type":"string","contentEncoding":"base64"}}}}),
+            json!({"entry":{"contentType":"application/x-www-form-urlencoded","encoding":{"v":{"contentType":types}}}}),
+            Limits::default(),
+        );
+        doc.operation_id("send")
+            .unwrap()
+            .request()
+            .form_fields([
+                FormField::value("entry", &json!({"v":"YWI="}), Limits::default())
+                    .unwrap()
+                    .named_properties(),
+            ])
+            .prepare()
+    };
+    let request = prepare("text/plain").unwrap();
+    let body = std::str::from_utf8(request.body().unwrap()).unwrap();
+    assert!(body.contains("\r\n\r\nv=YWI%3D\r\n"));
+    assert_eq!(
+        prepare("multipart/mixed").unwrap_err().code(),
+        Code::UnsupportedMedia
+    );
+    for types in ["text/plain, multipart/mixed", "multipart/mixed, text/plain"] {
+        assert_eq!(prepare(types).unwrap_err().code(), Code::AmbiguousSelection);
+    }
+}
