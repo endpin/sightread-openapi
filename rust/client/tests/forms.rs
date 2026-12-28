@@ -1892,6 +1892,32 @@ fn an_encoding_does_not_supply_a_multipart_boundary_or_a_media_choice() {
         Code::InvalidSelection
     );
     assert!(ask("multipart/mixed; charset=latin1", text_part()).is_err());
+    assert!(
+        ask(
+            "multipart/*",
+            text_part().media_type("multipart/form-data; boundary=x")
+        )
+        .is_err()
+    );
+    assert!(ask("multipart/form-data; boundary=x", text_part()).is_err());
+    let object = Part::value(Value::parse("{}", Limits::default()).unwrap());
+    assert!(ask(multi, object).is_err());
+    let inner = document(
+        "3.2.1",
+        form,
+        json!({"v":text}),
+        json!({"v":{"contentType":multi,"encoding":{}}}),
+        Limits::default(),
+    );
+    assert!(
+        inner
+            .operation_id("send")
+            .unwrap()
+            .request()
+            .form_fields([FormField::part("v", text_part()).named_properties()])
+            .prepare()
+            .is_err()
+    );
     let supplied =
         ask("multipart/*", text_part().media_type(multi)).expect("missing selected multipart text");
     assert_eq!(supplied.body().unwrap().as_ref(), b"v=YWI%3D");

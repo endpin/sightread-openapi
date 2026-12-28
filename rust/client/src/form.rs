@@ -1824,11 +1824,26 @@ fn plan_one<'a>(
         );
     }
     if parsed.essence.starts_with("multipart/") {
-        return Err(located(
-            source,
-            Code::UnsupportedMedia,
-            FormReason::StructuredMultipart,
-        ));
+        // A named 3.2 URL field carries a coded string as text. No boundary
+        // or inner encoding is needed to write the supplied characters.
+        let coded_url_text = edition == Edition::OpenApi32
+            && !multipart
+            && !rules.nested
+            && coding.is_some()
+            && matches!(payload, Payload::Value(v) if v.kind() == ValueKind::String)
+            && parsed.parameter("boundary").is_none()
+            && !rules.encoding.is_some_and(|entry| {
+                ["encoding", "prefixEncoding", "itemEncoding"]
+                    .iter()
+                    .any(|key| entry.get(key).is_some())
+            });
+        if !coded_url_text {
+            return Err(located(
+                source,
+                Code::UnsupportedMedia,
+                FormReason::StructuredMultipart,
+            ));
+        }
     }
     let binary_media = !parsed.is_json() && !parsed.essence.starts_with("text/");
     let mut transfer = None;
