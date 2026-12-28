@@ -25,6 +25,15 @@ with a declared non-identity transfer coding carry the supplied text and one
 `binary` send a `Part::bytes` payload unchanged. For a text value, supply canonical Base64.
 For example, `"dGVzdA=="` sends the four bytes of `test`.
 
+In an OpenAPI 3.2 URL-encoded body or whole query, a named field or array item
+with an effective `contentEncoding` can carry its string as text even under a
+multipart media type. For example, the string `YWI=` under `multipart/form-data`
+with a coding of `base64` gives `v=YWI%3D` for the field `v`. This does not build
+a multipart message. The client still refuses this use inside a nested form,
+with a fixed boundary, or with inner `encoding`, `prefixEncoding` or `itemEncoding`.
+If a list mixes a supported type with one of those unsupported multipart
+descriptions, select the supported type explicitly.
+
 ## Lists of parts and nested content
 
 OpenAPI 3.2 also describes multipart content by position. `RequestBuilder::multipart(parts)`

@@ -1,5 +1,14 @@
 # Unreleased (0.0.0)
 
+- **Changed request** in OpenAPI 3.2. A URL-encoded form or whole query can now
+  send a string with an effective `contentEncoding` under a multipart type as
+  [encoded text](FORMS.md). The client used to refuse it when the multipart
+  type came first. A list that also offers a multipart type with a fixed
+  boundary or inner encoding can now require a choice where a supported
+  first entry previously let the request proceed. The same applies inside a
+  nested URL form where a field lists a multipart type alongside a type
+  the client can write.
+
 - Add `ClientBuilder::dns_resolver` to the native companion, taking `dns::Resolve`, a re-export of
   reqwest's trait, so a host can decide which addresses a name leads to. The client connects only to
   those, also for a redirect that the caller follows. A URL with an IP address and `localhost` need no
