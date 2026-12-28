@@ -1922,3 +1922,43 @@ fn an_encoding_does_not_supply_a_multipart_boundary_or_a_media_choice() {
         ask("multipart/*", text_part().media_type(multi)).expect("missing selected multipart text");
     assert_eq!(supplied.body().unwrap().as_ref(), b"v=YWI%3D");
 }
+
+/// Listing an ordinary type beside a multipart type with a fixed
+/// boundary must not let their order determine whether a message is sent.
+#[test]
+fn coded_url_text_does_not_choose_a_supported_alternative_by_order() {
+    const FIXED: &str = "multipart/mixed; boundary=x";
+    let form = "application/x-www-form-urlencoded";
+    for other in ["multipart/form-data", form] {
+        for types in [format!("{other}, {FIXED}"), format!("{FIXED}, {other}")] {
+            let doc = document(
+                "3.2.1",
+                form,
+                json!({"v":{"type":"string","contentEncoding":"base64"}}),
+                json!({"v":{"contentType":types}}),
+                Limits::default(),
+            );
+            let prepare = |choice: Option<&str>| {
+                let mut part = Part::value(Value::parse(r#""YWI=""#, Limits::default()).unwrap());
+                if let Some(choice) = choice {
+                    part = part.media_type(choice.to_owned());
+                }
+                doc.operation_id("send")
+                    .unwrap()
+                    .request()
+                    .form_fields([FormField::part("v", part).named_properties()])
+                    .prepare()
+            };
+            assert_eq!(
+                prepare(Some(other)).unwrap().body().unwrap().as_ref(),
+                b"v=YWI%3D"
+            );
+            assert_eq!(
+                prepare(Some(FIXED)).unwrap_err().code(),
+                Code::UnsupportedMedia
+            );
+            let missing = prepare(None).expect_err("the list order selected the supported type");
+            assert_eq!(missing.code(), Code::AmbiguousSelection);
+        }
+    }
+}
