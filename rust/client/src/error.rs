@@ -492,8 +492,6 @@ pub enum Code {
     UnsupportedValue,
     /// A final header name or value violates the owned header policy.
     InvalidHeader,
-    /// A query name/value cannot be represented under the admitted query policy.
-    InvalidQuery,
     /// A required request body is absent.
     MissingBody,
     /// A media declaration/election or delivered Content-Type is malformed.
@@ -593,7 +591,6 @@ impl Code {
                 "the supplied value cannot be encoded by this parameter profile"
             }
             Self::InvalidHeader => "an HTTP header name or value is invalid",
-            Self::InvalidQuery => "the query input cannot be represented by this profile",
             Self::MissingBody => "the operation requires a request body",
             Self::InvalidMedia => "the media declaration or Content-Type is invalid",
             Self::UnsupportedMedia => "the selected body codec does not support this media type",

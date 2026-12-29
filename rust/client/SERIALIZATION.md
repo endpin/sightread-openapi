@@ -126,10 +126,14 @@ or the request refuses with `InvalidHeader`.
 cookies in 3.2. Our component-safe expansion preserves applicable reserved data
 and valid `%HH` triples, including hex case. Invalid percent signs become `%25`.
 It protects raw query/form `#[]&=+`, path `/?#[]`, cookie separators, and matrix framing. A comma that the active style would join as data and delimiter refuses. Query and form names always remain logical
-names: `%74oken` is encoded as `%2574oken`, never silently renamed `token`. A
-generated name such as `meta[x]`
-participates in the same credential collision check as an authored name.
+names: `%74oken` is encoded as `%2574oken`, never silently renamed `token`.
 Percent triples are not decoded while constructing a request.
+
+A query API key may have any name, as a query parameter may, the empty one included. It
+goes out as a parameter with a `schema` does: `access key` gives `access%20key=…` and `%`
+gives `%25=…`. A declared parameter of the same name is the same field and writes the key
+in its own encoding. A name that only the input makes, such as `meta[x]` from an object, is
+no declared field, so a key of that name is sent as a further pair.
 
 Brackets inside a deepObject base/member name require an additional convention
 and refuse with `AmbiguousStyleDelimiter`. This is an interoperability policy,

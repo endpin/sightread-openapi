@@ -556,6 +556,34 @@ fn a_location_that_repeats_a_query_credential_outside_its_grant_is_refused() {
 }
 
 #[test]
+fn a_redirect_recognizes_a_query_key_of_any_name() {
+    for (name, repeated) in [
+        ("access key", "access%20key=KEY"),
+        ("access key", "access+key=KEY"),
+        ("access[key]", "access%5bkey%5d=KEY"),
+        ("%", "%25=KEY"),
+        ("", "=KEY"),
+    ] {
+        let source = serde_json::json!({"openapi":"3.2.1","servers":[{"url":ORIGIN}],
+            "components":{"securitySchemes":{"key":{"type":"apiKey","in":"query","name":name}}},
+            "security":[{"key":[]}],"paths":{"/":{"get":{"operationId":"get"}}}});
+        let request = Document::parse(source.to_string(), None, Limits::default())
+            .unwrap()
+            .operation_id("get")
+            .unwrap()
+            .request()
+            .credential("key", Credential::api_key("KEY", origins()))
+            .prepare()
+            .unwrap();
+        let derived = next(&request, 307, &format!("/next?{repeated}"));
+        assert_eq!(derived.credential_schemes(), ["key"], "{repeated}");
+        let elsewhere = format!("https://other.example/?{repeated}");
+        let error = follow(&request, 307, &elsewhere).unwrap_err();
+        credential_refusal(&error, "key");
+    }
+}
+
+#[test]
 fn a_header_parameter_marked_sensitive_is_removed_on_another_origin() {
     let document = parse(Limits::default());
     let marked = request(&document, "head")

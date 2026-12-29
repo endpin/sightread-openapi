@@ -2711,7 +2711,7 @@ impl Operation {
                             .and_then(|v| ParameterLocation::parse(v.as_str()?))
                         && let Some(key) = scheme.get("name")
                         && let Some(key) = key.as_str()
-                        && cookie_name(key)
+                        && (location == ParameterLocation::Query || cookie_name(key))
                     {
                         if let Some(&i) = fields.get(&field_identity(location, key)) {
                             parameters[i].api_keys.push(work.text(&scheme, name)?);
@@ -5314,14 +5314,8 @@ fn apply_security(
                 Carrier::Header(name)
             }
             ParameterLocation::Query => {
-                if name.is_empty() || name.contains('%') && uri::percent_decode(&name).is_err() {
-                    return Err(scheme.error(Code::InvalidQuery));
-                }
                 if fixed_query_names.contains(&name) {
                     return Err(scheme.error(Code::CredentialCollision));
-                }
-                if !name.bytes().all(token) {
-                    return Err(scheme.error(Code::InvalidQuery));
                 }
                 query.push((uri::encode(&name), uri::encode(&value)));
                 Carrier::Query {

@@ -1,5 +1,13 @@
 # Unreleased (0.0.0)
 
+- Send an API key in the query under any name that a query parameter can have, encoded in the same
+  way: `access key` as `access%20key=…`, `%` as `%25=…` and an empty name as `?=…`. OpenAPI calls it
+  the name of the "query or cookie parameter to be used" and does not limit it. Only a token was
+  accepted, and other names refused with `InvalidQuery`. A declared query parameter, or a member of
+  a declared OpenAPI 3.2 whole query form, now shares its field with a key of its name whatever the
+  name is, as it did for a token. Header and cookie key names are still tokens. `Code::InvalidQuery`
+  is gone, since nothing else gave it.
+
 - Add `ClientBuilder::dns_resolver` to the native companion, taking `dns::Resolve`, a re-export of
   reqwest's trait, so a host can decide which addresses a name leads to. The client connects only to
   those, also for a redirect that the caller follows. A URL with an IP address and `localhost` need no

@@ -2705,13 +2705,14 @@
       }
     },
     {
-      "id": "security-bad-query",
+      "id": "security-query-percent-name",
       "group": "P07",
       "action": "prepare",
-      "document": "{\"openapi\":\"3.1.2\",\"info\":{\"title\":\"runtime fixture\",\"version\":\"1\"},\"servers\":[{\"url\":\"https://api.example/v1\"}],\"paths\":{\"/items\":{\"get\":{\"operationId\":\"items\",\"responses\":{\"200\":{\"description\":\"ok\"}}}}},\"components\":{\"securitySchemes\":{\"a\":{\"type\":\"apiKey\",\"in\":\"query\",\"name\":\"bad%GG\"}}},\"security\":[{\"a\":[]}]}",
-      "authority": "OAS3.1.2 §§4.8.27,4.8.30; RFC7617 §2",
+      "document": "{\"openapi\":\"3.1.2\",\"info\":{\"title\":\"runtime fixture\",\"version\":\"1\"},\"servers\":[{\"url\":\"https://api.example/v1\"}],\"paths\":{\"/items\":{\"get\":{\"operationId\":\"items\",\"responses\":{\"200\":{\"description\":\"ok\"}}}}},\"components\":{\"securitySchemes\":{\"a\":{\"type\":\"apiKey\",\"in\":\"query\",\"name\":\"key%GG\"}}},\"security\":[{\"a\":[]}]}",
+      "authority": "OAS3.1.2 §4.8.27; RFC3986 §2.1,2.4",
       "expected": {
-        "error": "InvalidQuery"
+        "headers": [],
+        "target": "https://api.example/v1/items?key%25GG=DUMMY"
       },
       "credentials": {
         "a": {
