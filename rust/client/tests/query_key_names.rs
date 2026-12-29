@@ -241,6 +241,41 @@ fn a_query_key_never_joins_a_pair_that_the_path_writes() {
             assert_eq!(request.target(), format!("{ORIGIN}{path}"), "{version}");
             assert!(request.credential_schemes().is_empty());
         }
+        // A `%` that starts no escape stands for itself beside an escape or a plus sign.
+        for fixed in ["a%20b%=fixed", "a+b%=fixed", "a%20b%25=fixed"] {
+            let path = format!("/send?{fixed}");
+            let keys = [("Key", "a b%")];
+            let error = operation(version, &path, "query", &keys, json!([]))
+                .request()
+                .credential("Key", key("one"))
+                .prepare()
+                .unwrap_err();
+            assert_eq!(error.code(), Code::CredentialCollision, "{version} {fixed}");
+            let parameters = json!([parameter(version, "query", "a b%")]);
+            let request = operation(version, &path, "query", &keys, parameters)
+                .request()
+                .prepare()
+                .unwrap();
+            assert!(request.credential_schemes().is_empty());
+            assert!(!request.target().contains('&'), "{version} {fixed}");
+        }
+        // The escape is not UTF-8, so this pair has another name than the key.
+        let request = operation(
+            version,
+            "/send?%FF=fixed",
+            "query",
+            &[("Key", "%FF")],
+            json!([]),
+        )
+        .request()
+        .credential("Key", key("one"))
+        .prepare()
+        .unwrap();
+        assert_eq!(
+            request.target(),
+            format!("{ORIGIN}/send?%FF=fixed&%25FF=one"),
+            "{version}"
+        );
         // A plus sign in the path is a space, so this key has another name.
         let request = operation(
             version,

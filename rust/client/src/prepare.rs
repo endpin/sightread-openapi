@@ -655,22 +655,19 @@ enum Carrier {
     /// A pair in the request's single `Cookie` field.
     Cookie,
 }
-fn decode_query(text: &str) -> Option<String> {
-    uri::percent_decode(&text.replace('+', " ")).ok()
-}
+/// Whether two query components can mean the same. A server may read a `+` as itself or as
+/// a space, so any reading of one that equals a reading of the other counts.
 fn query_component_eq(a: &str, b: &str) -> bool {
-    a == b
-        || uri::percent_decode_bytes(a).is_ok_and(|v| uri::percent_decode_bytes(b).ok() == Some(v))
-        || (a.contains('+') || b.contains('+'))
-            && uri::percent_decode_bytes(&a.replace('+', " "))
-                .is_ok_and(|v| uri::percent_decode_bytes(&b.replace('+', " ")).ok() == Some(v))
+    let readings = |text| [uri::query_bytes(text, b'+'), uri::query_bytes(text, b' ')];
+    let b = readings(b);
+    readings(a).iter().any(|reading| b.contains(reading))
 }
 impl AppliedCredential {
     /// Whether a request with this target and these fields sends the credential.
     /// Preparation refuses a second field under a credential field's name, so a
     /// field of that name, or a `Cookie` field, is the credential's own field; a
     /// redirect only removes fields. A query credential is sent when a pair of
-    /// the target's query percent-decodes to its name and value.
+    /// the target's query decodes to its name and value.
     pub(crate) fn carried_by(&self, target: &str, headers: &[Header]) -> bool {
         let named = |name: &str| headers.iter().any(|h| h.name().eq_ignore_ascii_case(name));
         match &self.carrier {
@@ -3245,7 +3242,7 @@ impl Operation {
                             .pairs
                             .iter()
                             .filter(|(n, _)| {
-                                let name = decode_query(n).unwrap_or_default();
+                                let name = uri::form_decode(n);
                                 name.strip_prefix(p.name())
                                     .is_some_and(|rest| rest.is_empty() || rest.starts_with('['))
                             })

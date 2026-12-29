@@ -8,6 +8,15 @@
   name is, as it did for a token. Header and cookie key names are still tokens. `Code::InvalidQuery`
   is gone, since nothing else gave it.
 
+- Refuse a redirect to an origin outside a query key's grant also when the pair that carried the key
+  has a literal `+` and the `Location` escapes it, as in `?x=pre%2Ba+b` for the Paths key
+  `/?x=pre+{k}` and the key `a b`. The step read each `+` the same way in both pairs, did not
+  recognize this one and followed with it. `credential_schemes` names such a key now too.
+
+- Read a literal pair of the Paths key that has both a bare `%` and an escape or a `+`, such as
+  `?a%20b%=fixed`, under its name `a b%`. A declared parameter or a key of that name did not find
+  it, so both pairs were sent.
+
 - Add `ClientBuilder::dns_resolver` to the native companion, taking `dns::Resolve`, a re-export of
   reqwest's trait, so a host can decide which addresses a name leads to. The client connects only to
   those, also for a redirect that the caller follows. A URL with an IP address and `localhost` need no
