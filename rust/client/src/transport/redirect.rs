@@ -53,9 +53,9 @@ impl PreparedRequest {
     /// `Proxy-Authorization` and `Cookie` field. A query credential the `Location`
     /// repeats stays within the origins its credential was granted for: the step
     /// refuses to carry it to any other. The `Location` repeats it with a query pair that
-    /// decodes to the name and value of the pair that carried it, a `+` read as itself or
-    /// as a space. The step does not recognize it under another name or in another place.
-    /// Prepare a new request to send a credential to another origin.
+    /// decodes to the name and value of the pair that carried it, with every `+` read alike,
+    /// as itself or as a space. The step does not recognize it under another name or in
+    /// another place. Prepare a new request to send a credential to another origin.
     /// [`credential_schemes`](Self::credential_schemes) on the derived request lists
     /// only the credentials it still carries.
     ///

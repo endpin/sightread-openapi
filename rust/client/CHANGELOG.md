@@ -600,7 +600,7 @@
   applied and not listed. On a request derived by `follow_redirect` it lists
   only the credentials still carried: header and cookie credentials while their
   fields remain, and a query key while a pair of the new target's query
-  percent-decodes to its name and value.
+  decodes to the name and value of the pair that carried it.
 
 - Add `ClientBuilder::user_agent` to the native companion. The `User-Agent` is
   sent only on requests whose prepared fields carry none, so a declared header

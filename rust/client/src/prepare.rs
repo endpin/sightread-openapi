@@ -655,8 +655,9 @@ enum Carrier {
     /// A pair in the request's single `Cookie` field.
     Cookie,
 }
-/// Whether two query components can mean the same. A server may read a `+` as itself or as
-/// a space, so any reading of one that equals a reading of the other counts.
+/// Whether two query components can mean the same. A server may read every `+` in one as
+/// itself or every one as a space, so any reading of one component that equals a reading of
+/// the other counts.
 fn query_component_eq(a: &str, b: &str) -> bool {
     let readings = |text| [uri::query_bytes(text, b'+'), uri::query_bytes(text, b' ')];
     let b = readings(b);
@@ -667,7 +668,7 @@ impl AppliedCredential {
     /// Preparation refuses a second field under a credential field's name, so a
     /// field of that name, or a `Cookie` field, is the credential's own field; a
     /// redirect only removes fields. A query credential is sent when a pair of
-    /// the target's query decodes to its name and value.
+    /// the target's query decodes to the name and value of the pair that carried it.
     pub(crate) fn carried_by(&self, target: &str, headers: &[Header]) -> bool {
         let named = |name: &str| headers.iter().any(|h| h.name().eq_ignore_ascii_case(name));
         match &self.carrier {
@@ -5364,8 +5365,10 @@ impl PreparedRequest {
     /// A request derived by [`follow_redirect`](Self::follow_redirect) lists only
     /// the credentials it still carries: header and cookie credentials while it
     /// keeps their fields, so not after a hop to another origin, and a query
-    /// credential while a pair of its target's query percent-decodes to the key's
-    /// name and value. The names identify schemes, not values; they are safe to log.
+    /// credential while a pair of its target's query decodes to the name and value of
+    /// the pair that carried it, with every `+` read alike, as itself or as a space.
+    /// That is the pair the Paths key places the credential in, if it places it.
+    /// The names identify schemes, not values; they are safe to log.
     pub fn credential_schemes(&self) -> &[String] {
         &self.credential_schemes
     }
