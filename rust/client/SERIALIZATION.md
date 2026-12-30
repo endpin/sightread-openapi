@@ -128,8 +128,10 @@ and valid `%HH` triples, including hex case. Invalid percent signs become `%25`.
 It protects raw query/form `#[]&=+`, path `/?#[]`, cookie separators, and the `;` of
 `matrix`. A path passes `=` in a value under every style, as reserved expansion does
 ([RFC 6570 §3.2.3](https://www.rfc-editor.org/rfc/rfc6570#section-3.2.3)): names are
-encoded, so the first `=` ends the name. A comma that the active style would join as data and delimiter refuses. Query and form names always remain logical
-names: `%74oken` is encoded as `%2574oken`, never silently renamed `token`.
+encoded, so the first `=` ends the name. A comma in a value of an array or object that the
+style joins with commas becomes `%2C`: `["a,b","c"]` gives `a%2Cb,c`. In a
+`multipart/form-data` part, where nothing is percent-encoded, it refuses. Query and form
+names always remain logical names: `%74oken` is encoded as `%2574oken`, never silently renamed `token`.
 Percent triples are not decoded while constructing a request.
 
 A query API key may have any name, as a query parameter may, the empty one included. It
