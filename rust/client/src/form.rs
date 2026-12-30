@@ -1147,7 +1147,7 @@ fn plan_content<'a>(
         return Err((error, None));
     }
     let item = rules.schema.and_then(|s| s.get("items"));
-    let item_schemas = rules.items(work).map_err(|e| (e, None))?;
+    let item_schemas = rules.items(work, parts.is_empty()).map_err(|e| (e, None))?;
     for (i, part) in parts.iter().enumerate() {
         let selection = item_schemas.as_ref().map(|s| s.at(i));
         let rules = Rules {
@@ -1243,6 +1243,7 @@ impl Rules<'_> {
     fn items(
         self,
         work: &mut Work<'_>,
+        empty: bool,
     ) -> Result<Option<crate::form_description::ItemSchemas>, Diagnostic> {
         self.selection
             .map(|s| {
@@ -1252,6 +1253,7 @@ impl Rules<'_> {
                     &mut work.facts,
                     self.source,
                     self.edition,
+                    empty,
                 )
             })
             .transpose()
@@ -1295,6 +1297,7 @@ fn plan<'a>(
                         &mut work.facts,
                         source,
                         edition == Edition::OpenApi32,
+                        false,
                     )?
                 } else {
                     roots.clone()
@@ -1329,7 +1332,7 @@ fn plan<'a>(
         if value.kind() == ValueKind::Array {
             let item = schema.and_then(|s| s.get("items"));
             let item_schemas = if styled.is_none() || multipart {
-                rules.items(work)?
+                rules.items(work, value.elements().is_none_or(|v| v.len() == 0))?
             } else {
                 None
             };
@@ -1638,7 +1641,7 @@ fn transfer_header(
             .target;
         let mut choices = Vec::new();
         if let Some(schema) = header.get("schema") {
-            let roots = SchemaSelection(vec![crate::graph::key(&schema)]);
+            let roots = SchemaSelection::of(vec![crate::graph::key(&schema)]);
             let crate::schema_facts::composition::Reading::Nodes(nodes) =
                 crate::schema_facts::composition::read(work.graph, &roots, None, &mut work.facts)?
             else {

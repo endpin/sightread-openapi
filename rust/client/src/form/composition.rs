@@ -5,7 +5,7 @@ use crate::graph::{Graph, NodeKey, key};
 use crate::schema::SchemaProfile;
 use crate::schema_facts::{
     FactQuery, FactValue, SchemaType,
-    composition::{self, Reading},
+    composition::{self, Entries, Reading},
 };
 
 pub(crate) fn declares_property(
@@ -17,9 +17,8 @@ pub(crate) fn declares_property(
     let Reading::Nodes(nodes) = composition::read_branches(
         graph,
         &crate::form_description::root_selection(media),
-        None,
+        Entries::None,
         facts,
-        false,
     )?
     else {
         unreachable!()
@@ -115,7 +114,7 @@ pub(crate) fn property(
                 }
             });
     }
-    let Reading::Nodes(nodes) = composition::read_branches(graph, roots, None, facts, false)?
+    let Reading::Nodes(nodes) = composition::read_branches(graph, roots, Entries::None, facts)?
     else {
         unreachable!()
     };
@@ -164,7 +163,7 @@ pub(crate) fn property(
             properties.push(key(&extra));
         }
     }
-    let selection = SchemaSelection(properties);
+    let selection = SchemaSelection::of(properties);
     // A style writes the value whatever its declared types are, as it does without a schema.
     if writing.styled {
         return Ok(selection);
@@ -209,7 +208,7 @@ fn composed_property(
     let Some(FactValue::Selection(union)) =
         composition::local(graph, &all, FactQuery::Property(name), facts, source)?.0
     else {
-        return Ok(SchemaSelection(Vec::new()));
+        return Ok(SchemaSelection::default());
     };
     if union.0.len() == 1 {
         return Ok(union);
@@ -223,7 +222,7 @@ fn composed_property(
                 // when they contribute no representation and every guard fits.
                 let children = site.elements().expect("checked");
                 facts.charge(children.len(), &site)?;
-                let branches = SchemaSelection(children.map(|v| key(&v)).collect());
+                let branches = SchemaSelection::of(children.map(|v| key(&v)).collect());
                 let Reading::Nodes(local) = composition::read(graph, &branches, None, facts)?
                 else {
                     unreachable!()
@@ -253,7 +252,7 @@ fn composed_property(
                     composition::local(graph, &nodes, FactQuery::Property(name), facts, source)?;
                 let property = match value {
                     Some(FactValue::Selection(s)) => s,
-                    _ => SchemaSelection(Vec::new()),
+                    _ => SchemaSelection::default(),
                 };
                 let branches = if choices.is_empty() {
                     roots.0.clone()
@@ -298,7 +297,7 @@ fn composed_property(
         {
             let mut parts = Vec::new();
             for &n in &c.property.0 {
-                parts.push((vec![n], signature(&SchemaSelection(vec![n]), facts)?));
+                parts.push((vec![n], signature(&SchemaSelection::of(vec![n]), facts)?));
             }
             if parts.iter().all(|(_, w)| *w == parts[0].1) {
                 c.property.0.truncate(1);
@@ -400,17 +399,17 @@ fn wire(
         },
         _ => None,
     };
+    let empty = values.as_ref().is_some_and(|values| values.len() == 0)
+        || matches!(field, Some(ReadyValue::Many(parts)) if parts.is_empty());
     let array = values.is_some() || matches!(field, Some(ReadyValue::Many(_)));
     let items;
     let s = if array {
-        items = selected_items(graph, s, facts, source, edition32)?;
+        items = selected_items(graph, s, facts, source, edition32, empty)?;
         &items
     } else {
         s
     };
-    if values.as_ref().is_some_and(|values| values.len() == 0)
-        || matches!(field, Some(ReadyValue::Many(parts)) if parts.is_empty())
-    {
+    if empty {
         return Ok(Wire {
             media: Vec::new(),
             coding: None,
@@ -543,7 +542,7 @@ fn read_only(
         }
     }
     let Reading::Nodes(declarations) =
-        composition::read(graph, &SchemaSelection(properties), None, facts)?
+        composition::read(graph, &SchemaSelection::of(properties), None, facts)?
     else {
         unreachable!()
     };
@@ -561,8 +560,12 @@ fn matches_part(
     match payload {
         Payload::Bytes(_) => {
             // Supplied bytes already hold wire content and have no JSON type.
-            let Reading::Nodes(sites) =
-                composition::read(graph, &SchemaSelection(vec![key(schema)]), Some(&[]), facts)?
+            let Reading::Nodes(sites) = composition::read(
+                graph,
+                &SchemaSelection::of(vec![key(schema)]),
+                Some(&[]),
+                facts,
+            )?
             else {
                 return Ok(true);
             };
@@ -601,8 +604,12 @@ fn member_items(
     value: Option<&Value>,
     facts: &mut FactWork<'_>,
 ) -> Result<Option<Vec<Value>>, Diagnostic> {
-    let Reading::Nodes(sites) =
-        composition::read(graph, &SchemaSelection(vec![key(member)]), Some(&[]), facts)?
+    let Reading::Nodes(sites) = composition::read(
+        graph,
+        &SchemaSelection::of(vec![key(member)]),
+        Some(&[]),
+        facts,
+    )?
     else {
         return Ok(Some(Vec::new()));
     };

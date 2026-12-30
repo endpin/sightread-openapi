@@ -78,6 +78,21 @@
   given to a field, for the parts of a body and for parts nested in a part. Lists are now sent that
   were refused because of such item schemas, or for a `prefixItems` beside such a keyword.
 
+- **Changed request**, in OpenAPI 3.2: three more shapes of `anyOf` and `oneOf` are read as such a
+  keyword's rule says.
+  - Where one entry that admits an array has no `items`, the keyword gives the items no schema.
+    Under `{"anyOf":[{"type":"array"},{"type":"array","items":{"type":"object"}}]}` the item `"a"`
+    goes out as text. It went out as JSON.
+  - Item schemas that such a keyword gives are the entries of an `anyOf` in turn. Under
+    `{"anyOf":[{"type":"array","items":{"contentEncoding":"base64"}},{"type":"null"}]}` they give no
+    type, so an item has no content coding. A part without a declared media type is
+    `application/octet-stream` with the bytes that the Base64 stands for. It went out as encoded text.
+  - The `contentEncoding` of an entry that holds `false` counts as that of any other entry, as in
+    `{"anyOf":[{"type":"string"},{"contentEncoding":"base64","allOf":[false]}]}`. A string goes out as
+    encoded text. It went out as it is.
+
+  An empty array has no item, so `[]` is no longer refused for item schemas that such a keyword gives.
+
 - Send a string of OpenAPI 3.0 with `format: byte` whatever types its `anyOf` and `oneOf` name, as in
   `{"type":"string","format":"byte","anyOf":[{"type":"integer"}]}`. OpenAPI 3.0 reads neither for the
   media type of a part. Such a part without a declared media type was refused.

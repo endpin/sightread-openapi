@@ -6,6 +6,7 @@ use crate::graph::{Graph, NodeKey, key};
 use crate::inspect::{Edition, FieldRequirement, FieldShapeIssue, FieldShapeReason};
 use crate::prepare::{BodyDeclaration, DescriptorWork, FieldDeclarations, MediaDeclaration};
 use crate::schema::SchemaProfile;
+use crate::schema_facts::alternatives::{item_schemas, structured};
 use crate::schema_facts::{
     self, Fact, FactQuery, FactValue, FactWork, SchemaSelection, SchemaType,
 };
@@ -139,22 +140,11 @@ safe_debug!(
 );
 
 pub(crate) fn root_selection(media: &MediaDeclaration) -> SchemaSelection {
-    SchemaSelection(media.schema.iter().map(|s| key(&s.value)).collect())
+    SchemaSelection::of(media.schema.iter().map(|s| key(&s.value)).collect())
 }
 pub(crate) fn fact(
     graph: &Graph,
     selection: &SchemaSelection,
-    query: FactQuery<'_>,
-    work: &mut FactWork<'_>,
-    source: &Value,
-) -> Result<(Option<FactValue>, Vec<NodeKey>), Diagnostic> {
-    fact_beside(graph, selection, Vec::new(), query, work, source)
-}
-/// [`fact`], where `chosen` settles some keywords beforehand.
-fn fact_beside(
-    graph: &Graph,
-    selection: &SchemaSelection,
-    chosen: Vec<schema_facts::composition::Choice>,
     query: FactQuery<'_>,
     work: &mut FactWork<'_>,
     source: &Value,
@@ -169,7 +159,7 @@ fn fact_beside(
             }
         )
     {
-        use schema_facts::composition::{each_beside, possible};
+        use schema_facts::composition::{each, possible};
         let mut combined = None;
         let mut provenance = Vec::new();
         let mut open_types = false;
@@ -177,7 +167,7 @@ fn fact_beside(
         let mut refusal = None;
         let mut conflict = None;
         let mut arrays = false;
-        each_beside(graph, selection, chosen, work, |nodes, work| {
+        each(graph, selection, work, |nodes, work| {
             // Items are asked of an array. Once a reading admits one, only such readings count.
             if query == FactQuery::Items {
                 let admits = admits_array(graph, nodes, work, source)?;
@@ -289,25 +279,9 @@ pub(crate) fn selected_property(
 ) -> Result<SchemaSelection, Diagnostic> {
     match fact(graph, roots, FactQuery::Property(name), facts, source)?.0 {
         Some(FactValue::Selection(s)) => Ok(s),
-        None => Ok(SchemaSelection(vec![])),
+        None => Ok(SchemaSelection::default()),
         _ => unreachable!("property query"),
     }
-}
-/// A coding or item schema that `found` holds, or a contradiction, may come from an ambiguous
-/// `anyOf` or `oneOf`. In OpenAPI 3.2 those say nothing, so the question is asked without them.
-fn without_ambiguous(
-    graph: &Graph,
-    roots: &SchemaSelection,
-    query: FactQuery<'_>,
-    facts: &mut FactWork<'_>,
-    source: &Value,
-    found: Result<schema_facts::composition::LocalFacts, Diagnostic>,
-) -> Result<schema_facts::composition::LocalFacts, Diagnostic> {
-    let ambiguous = schema_facts::composition::ambiguous(graph, roots, facts)?;
-    if ambiguous.is_empty() {
-        return found;
-    }
-    fact_beside(graph, roots, ambiguous, query, facts, source)
 }
 pub(crate) fn selected_items(
     graph: &Graph,
@@ -315,31 +289,55 @@ pub(crate) fn selected_items(
     facts: &mut FactWork<'_>,
     source: &Value,
     edition32: bool,
+    empty: bool,
 ) -> Result<SchemaSelection, Diagnostic> {
-    let query = FactQuery::Items;
-    let mut found = fact(graph, roots, query, facts, source);
-    if edition32 && !matches!(found, Ok((None, _))) {
-        found = without_ambiguous(graph, roots, query, facts, source, found);
+    if edition32 {
+        return match described_items(graph, roots, facts, source, empty)? {
+            ItemSchemas::Uniform(items) => Ok(items),
+            ItemSchemas::Positional(_) => Err(structured(source)),
+        };
     }
-    match found?.0 {
+    match fact(graph, roots, FactQuery::Items, facts, source)?.0 {
         Some(FactValue::Items(schema_facts::Items::Homogeneous(s))) => Ok(s),
-        None => Ok(SchemaSelection(vec![])),
-        Some(_) => Err(source.error(Code::UnsupportedMedia).reasoned(
-            crate::diagnostics::DiagnosticReason::Form(
-                crate::form::FormReason::StructuredMultipart,
-            ),
-        )),
+        None => Ok(SchemaSelection::default()),
+        Some(_) => Err(structured(source)),
+    }
+}
+/// The item schemas of an array in OpenAPI 3.2. An empty one needs none.
+fn described_items(
+    graph: &Graph,
+    roots: &SchemaSelection,
+    work: &mut FactWork<'_>,
+    source: &Value,
+    empty: bool,
+) -> Result<ItemSchemas, Diagnostic> {
+    use crate::schema::SchemaReason::{Composition, ConflictingFacts};
+    let roots = roots.unambiguous();
+    match schema_facts::query(graph, &roots, FactQuery::Items, work)? {
+        Fact::Known {
+            value: FactValue::Items(schema_facts::Items::Homogeneous(items)),
+            ..
+        } => Ok(ItemSchemas::Uniform(items)),
+        // Alternatives, or several lists of which one has schemas by position.
+        Fact::Known { .. }
+        | Fact::Indeterminate {
+            reason: Composition | ConflictingFacts,
+            ..
+        } => item_schemas(graph, &roots, work, source, empty),
+        found => fact_result(graph, found, source)
+            .map(|_| ItemSchemas::Uniform(SchemaSelection::default())),
     }
 }
 pub(crate) enum ItemSchemas {
     Uniform(SchemaSelection),
+    /// The schemas of the list, of which one names those of its items by position.
     Positional(Vec<Value>),
 }
 impl ItemSchemas {
     pub(crate) fn at(&self, index: usize) -> SchemaSelection {
         match self {
             Self::Uniform(s) => s.clone(),
-            Self::Positional(schemas) => SchemaSelection(
+            Self::Positional(schemas) => SchemaSelection::of(
                 schemas
                     .iter()
                     .filter_map(|s| {
@@ -359,30 +357,12 @@ pub(crate) fn form_items(
     work: &mut FactWork<'_>,
     source: &Value,
     edition: Edition,
+    empty: bool,
 ) -> Result<ItemSchemas, Diagnostic> {
-    let edition32 = edition == Edition::OpenApi32;
-    match selected_items(graph, roots, work, source, edition32) {
-        Ok(s) => Ok(ItemSchemas::Uniform(s)),
-        Err(e) if edition32 => {
-            let ambiguous = schema_facts::composition::ambiguous(graph, roots, work)?;
-            let schema_facts::composition::Reading::Nodes(nodes) =
-                schema_facts::composition::read(graph, roots, Some(&ambiguous), work)?
-            else {
-                return Err(e);
-            };
-            let schemas: Vec<_> = nodes.into_iter().map(|n| graph.value(n)).collect();
-            if schemas.iter().any(|s| s.get("prefixItems").is_some()) {
-                Ok(ItemSchemas::Positional(schemas))
-            } else {
-                Err(e)
-            }
-        }
-        Err(e) => Err(e),
+    if edition == Edition::OpenApi32 {
+        return described_items(graph, roots, work, source, empty);
     }
-}
-fn contradicts(error: &Diagnostic) -> bool {
-    let conflict = crate::schema::SchemaReason::ConflictingFacts;
-    error.reason() == Some(&crate::diagnostics::DiagnosticReason::Schema(conflict))
+    selected_items(graph, roots, work, source, false, empty).map(ItemSchemas::Uniform)
 }
 pub(crate) fn effective_coding(
     graph: &Graph,
@@ -392,11 +372,18 @@ pub(crate) fn effective_coding(
     edition32: bool,
 ) -> Result<(Option<String>, Vec<NodeKey>), Diagnostic> {
     let query = FactQuery::EffectiveEncoding;
-    let mut found = fact(graph, roots, query, facts, source);
-    if edition32 && (found.as_ref()).map_or_else(contradicts, |(coding, _)| coding.is_some()) {
-        found = without_ambiguous(graph, roots, query, facts, source, found);
-    }
-    let (value, sites) = found?;
+    let (value, sites) = if edition32 {
+        let roots = roots.unambiguous();
+        match schema_facts::query(graph, &roots, query, facts)? {
+            Fact::Indeterminate {
+                reason: crate::schema::SchemaReason::Composition,
+                ..
+            } => schema_facts::alternatives::coding(graph, &roots, facts, source)?,
+            found => fact_result(graph, found, source)?,
+        }
+    } else {
+        fact(graph, roots, query, facts, source)?
+    };
     Ok((
         match value {
             Some(FactValue::Text(s)) => Some(s),
@@ -415,14 +402,14 @@ pub(crate) fn coded_types(
     source: &Value,
     edition: Edition,
 ) -> Result<(), Diagnostic> {
-    use schema_facts::composition::{Reading, local, read_branches};
+    use schema_facts::composition::{Entries, Reading, local, read_branches};
     let Err(error) = fact(graph, roots, FactQuery::Types, facts, source) else {
         return Ok(());
     };
     if edition != Edition::OpenApi30 || matches!(error.code(), Code::Cancelled | Code::Limit) {
         return Err(error);
     }
-    let Reading::Nodes(nodes) = read_branches(graph, roots, None, facts, false)? else {
+    let Reading::Nodes(nodes) = read_branches(graph, roots, Entries::None, facts)? else {
         unreachable!("no entry is chosen")
     };
     if local(graph, &nodes, FactQuery::EffectiveEncoding, facts, source)?
@@ -950,7 +937,7 @@ impl Operation {
             ));
         }
         let selection = if styled {
-            SchemaSelection(vec![])
+            SchemaSelection::default()
         } else {
             crate::form::composition::property(
                 &self.store.graph,
@@ -1052,7 +1039,7 @@ mod tests {
             let mut work = FactWork::new(&limits, &cancel);
             let result = fact(
                 &doc.0.graph,
-                &SchemaSelection(vec![key(&schema)]),
+                &SchemaSelection::of(vec![key(&schema)]),
                 FactQuery::RequiredHint("p"),
                 &mut work,
                 &schema,
@@ -1084,7 +1071,7 @@ mod tests {
         let mut work = FactWork::new(&limits, &cancel);
         let (value, sites) = fact(
             &doc.0.graph,
-            &SchemaSelection(vec![key(&schema)]),
+            &SchemaSelection::of(vec![key(&schema)]),
             FactQuery::RequiredHint("p"),
             &mut work,
             &schema,

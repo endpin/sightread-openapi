@@ -1596,7 +1596,7 @@ impl Operation {
         }
         crate::array_format::inspect(
             &self.store.graph,
-            &crate::schema_facts::SchemaSelection(vec![crate::graph::key(&schema.value)]),
+            &crate::schema_facts::SchemaSelection::of(vec![crate::graph::key(&schema.value)]),
             p.config(),
             false,
             facts,

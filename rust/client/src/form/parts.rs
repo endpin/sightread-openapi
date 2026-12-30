@@ -82,6 +82,10 @@ pub(crate) fn encode_list(
             FormReason::FramingConflict,
         ));
     }
+    let empty = match list {
+        PartList::Parts(parts) => parts.is_empty(),
+        PartList::Items(fields) => fields.is_empty(),
+    };
     let roots = crate::form_description::root_selection(media);
     let positions = Positions::new(
         [
@@ -89,7 +93,14 @@ pub(crate) fn encode_list(
             &media.prefix_encoding,
             &media.item_encoding,
         ],
-        crate::form_description::form_items(work.graph, &roots, &mut work.facts, source, edition)?,
+        crate::form_description::form_items(
+            work.graph,
+            &roots,
+            &mut work.facts,
+            source,
+            edition,
+            empty,
+        )?,
         media.item_schema.as_ref().map(|schema| &schema.value),
         source,
         false,
@@ -264,8 +275,10 @@ impl<'s> Positions<'s> {
                 // One joined text cannot carry the coding that each of its items has.
                 let roots = rules.selection.expect("OpenAPI 3.2 selects schemas");
                 let (graph, facts) = (work.graph, &mut work.facts);
-                let items =
-                    crate::form_description::selected_items(graph, roots, facts, source, true)?;
+                let empty = value.elements().is_none_or(|v| v.len() == 0);
+                let items = crate::form_description::selected_items(
+                    graph, roots, facts, source, true, empty,
+                )?;
                 if (crate::form_description::effective_coding(graph, &items, facts, source, true)?
                     .0)
                     .is_some()
@@ -394,8 +407,10 @@ pub(super) fn nested<'a>(
             plan_content(name, content, rules, &mut out, work).map_err(|(error, _)| error)
         })
     };
-    let items = |work: &mut Work<'_>| -> Result<_, Diagnostic> {
-        let schemas = rules.items(work)?.expect("OpenAPI 3.2 selects schemas");
+    let items = |empty: bool, work: &mut Work<'_>| -> Result<_, Diagnostic> {
+        let schemas = rules
+            .items(work, empty)?
+            .expect("OpenAPI 3.2 selects schemas");
         Positions::new(declarations, schemas, None, source, true)
     };
     let form_data = media.essence == FORM_DATA;
@@ -416,14 +431,15 @@ pub(super) fn nested<'a>(
             }
         }
         Payload::Items(fields) if form_data => {
-            let positions = items(work)?;
+            let positions = items(fields.is_empty(), work)?;
             for (index, f) in fields.iter().enumerate() {
                 positions.named(index, &f.name, &f.content, f.format, &mut out, work)?;
             }
         }
         Payload::Value(value) if form_data && value.kind() == ValueKind::Array => {
-            let positions = items(work)?;
-            for (index, item) in value.elements().expect("an array").enumerate() {
+            let list = value.elements().expect("an array");
+            let positions = items(list.len() == 0, work)?;
+            for (index, item) in list.enumerate() {
                 let mut members = item.members().ok_or_else(|| shape(source))?;
                 let (Some((name, value)), None) = (members.next(), members.next()) else {
                     return Err(shape(source));
@@ -433,14 +449,15 @@ pub(super) fn nested<'a>(
             }
         }
         Payload::Parts(parts) if !form && !form_data => {
-            let positions = items(work)?;
+            let positions = items(parts.is_empty(), work)?;
             for (index, part) in parts.iter().enumerate() {
                 positions.unnamed(index, part, &mut out, work)?;
             }
         }
         Payload::Value(value) if !form && !form_data && value.kind() == ValueKind::Array => {
-            let positions = items(work)?;
-            for (index, item) in value.elements().expect("an array").enumerate() {
+            let list = value.elements().expect("an array");
+            let positions = items(list.len() == 0, work)?;
+            for (index, item) in list.enumerate() {
                 positions.unnamed(index, &implicit_part(item), &mut out, work)?;
             }
         }
