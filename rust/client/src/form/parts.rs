@@ -368,7 +368,8 @@ pub(super) fn nested<'a>(
         Payload::Value(value) => value.kind() != ValueKind::Object,
         _ => false,
     };
-    // Bytes, and a string in Base64, can be a finished form that nothing describes.
+    // Bytes, and a string, can be a finished form that nothing describes. The string is Base64, or
+    // the text of the form where its type has a `charset`.
     if form && finished && declared[0].is_none() {
         return Ok(None);
     }
