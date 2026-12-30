@@ -133,7 +133,10 @@ A query API key may have any name, as a query parameter may, the empty one inclu
 goes out as a parameter with a `schema` does: `access key` gives `access%20key=…` and `%`
 gives `%25=…`. A declared parameter of the same name is the same field and writes the key
 in its own encoding. A name that only the input makes, such as `meta[x]` from an object, is
-no declared field, so a key of that name is sent as a further pair.
+no declared field, so a key of that name is sent as a further pair. An exploded `form`
+object writes its members' names and not its own, in a parameter as in an OpenAPI 3.2 whole
+query form. So for the key `token`, `{"other":"1"}` in the field `token` leaves the key to the
+credential, and both are sent: `other=1&token=…`. `{"token":"1"}` supplies it.
 
 Brackets inside a deepObject base/member name require an additional convention
 and refuse with `AmbiguousStyleDelimiter`. This is an interoperability policy,

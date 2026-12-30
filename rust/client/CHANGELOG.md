@@ -1,5 +1,12 @@
 # Unreleased (0.0.0)
 
+- **Changed request**: send the elected query API key beside an exploded `form` object in the field of
+  its name that does not write that name. In an OpenAPI 3.2 whole query form, `{"other":"1"}` in the
+  member `token` went out as `?other=1`, without the key `token` and without an error, and its pair
+  counted as the key's in `credential_schemes` and at a redirect. Now it gives `?other=1&token=…`. For
+  a query parameter only an object with a member such as `token[x]` had this effect. An object that
+  has a member `token` supplies the key as before.
+
 - **Changed request**: a string for a part or form field whose type is neither JSON nor `text/*` but
   has a `charset`, such as `application/xml; charset=utf-8` in the OpenAPI examples, is its text. It
   was taken as Base64: `QUJD` went out as the bytes `ABC` with `filename="blob"`, and `<a/>` was

@@ -2990,6 +2990,18 @@ impl Operation {
                         let given = fields.iter().position(|f| f.name == *name);
                         let mut pairs: Vec<_> =
                             given.map_or(Ok(vec![]), |i| write(&fields[i..=i], false))?;
+                        if let Some(value) = given.and_then(|i| fields[i].value())
+                            && !pairs.is_empty()
+                        {
+                            let encoding = media.encoding.as_ref().and_then(|e| e.get(name));
+                            let style =
+                                crate::form::style(encoding.as_ref(), Edition::OpenApi32, false)?;
+                            pairs = key_pairs(name, Some(value), style, &pairs);
+                            // The key is a pair of its own then, beside the member's.
+                            if pairs.is_empty() {
+                                continue;
+                            }
+                        }
                         let mut key = (schemes[0].as_str(), vec![uri::origin(&target)?]);
                         if pairs.is_empty() {
                             if !schemes.iter().any(|n| elected(n)) {
@@ -3239,16 +3251,12 @@ impl Operation {
                         Some(Carrier::Cookie)
                     }
                     ParameterLocation::Query => {
-                        let pairs: Vec<_> = scalar
-                            .pairs
-                            .iter()
-                            .filter(|(n, _)| {
-                                let name = uri::form_decode(n);
-                                name.strip_prefix(p.name())
-                                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('['))
-                            })
-                            .cloned()
-                            .collect();
+                        let value = match &value.value {
+                            ParameterValue::Logical(value) => Some(value),
+                            _ => None,
+                        };
+                        let style = p.content.is_none().then(|| p.config());
+                        let pairs = key_pairs(p.name(), value, style, &scalar.pairs);
                         (!pairs.is_empty()).then_some(Carrier::Query { pairs })
                     }
                     _ => None,
@@ -4259,6 +4267,28 @@ fn charge_parameter(
     Ok(())
 }
 
+/// Those of a query field's `pairs` that carry an API key of the field's `name`. An exploded
+/// `form` object writes only its members' names, so it carries the key in a defined member of
+/// that name. Another member's name, as `key[x]`, only looks like the key's.
+fn key_pairs(
+    name: &str,
+    value: Option<&Value>,
+    style: Option<crate::style::Config>,
+    pairs: &[(String, String)],
+) -> Vec<(String, String)> {
+    let members = style.is_some_and(|s| s.style == crate::style::Style::Form && s.explode);
+    if members
+        && let Some(object) = value.filter(|v| v.kind() == ValueKind::Object)
+        && object.get(name).is_none_or(|v| v.kind() == ValueKind::Null)
+    {
+        return Vec::new();
+    }
+    let carries = |(n, _): &&(String, String)| {
+        let written = uri::form_decode(n);
+        (written.strip_prefix(name)).is_some_and(|rest| rest.is_empty() || rest.starts_with('['))
+    };
+    pairs.iter().filter(carries).cloned().collect()
+}
 fn serialize_style(
     value: &Value,
     format: Option<crate::ArrayFormat>,

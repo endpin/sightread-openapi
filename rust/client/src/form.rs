@@ -608,6 +608,16 @@ fn owned_parts(
     parts.into_iter().map(|p| p.into_owned(cancel)).collect()
 }
 impl ReadyField<'_> {
+    /// The JSON value of a field that holds one.
+    pub(crate) fn value(&self) -> Option<&Value> {
+        match &self.content {
+            ReadyValue::One(ReadyPart {
+                payload: Payload::Value(value),
+                ..
+            }) => Some(value),
+            _ => None,
+        }
+    }
     pub(crate) fn into_owned(
         self,
         cancel: &Cancellation,

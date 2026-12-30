@@ -334,6 +334,87 @@ fn a_member_that_the_input_names_leaves_the_query_key_in_place() {
     }
 }
 
+/// An exploded `form` object writes its members' names, so it supplies a key only by a member
+/// of the key's name.
+#[test]
+fn an_object_that_does_not_write_the_key_leaves_it_to_the_credential() {
+    let form = json!({"style": "form", "explode": true});
+    let deep = json!({"style": "deepObject", "explode": true});
+    let joined = json!({"style": "form", "explode": false});
+    for (style, value, sent, supplies) in [
+        (&form, json!({"other": "1"}), "other=1", false),
+        (&form, json!({"token[x]": "1"}), "token%5Bx%5D=1", false),
+        (&form, json!({"tokens": "1"}), "tokens=1", false),
+        (
+            &form,
+            json!({"other": "1", "token": null}),
+            "other=1",
+            false,
+        ),
+        (&form, json!({"token": "1"}), "token=1", true),
+        (
+            &form,
+            json!({"other": "1", "token": "2"}),
+            "other=1&token=2",
+            true,
+        ),
+        (&form, json!("1"), "token=1", true),
+        (&form, json!(["1", "2"]), "token=1&token=2", true),
+        (&joined, json!({"other": "1"}), "token=other,1", true),
+        (&deep, json!({"other": "1"}), "token%5Bother%5D=1", true),
+    ] {
+        for whole in [false, true] {
+            for version in VERSIONS.iter().filter(|v| **v != "2.0") {
+                if whole && !version.starts_with("3.2") {
+                    continue;
+                }
+                let mut parameter = json!({"in": "query", "name": "token", "schema": {}});
+                if whole {
+                    parameter = json!({"in": "querystring", "name": "filter", "content": {
+                        "application/x-www-form-urlencoded": {
+                            "schema": {"type": "object", "properties": {"token": {}}},
+                            "encoding": {"token": style}
+                        }
+                    }});
+                } else {
+                    for (key, setting) in style.as_object().unwrap() {
+                        parameter[key] = setting.clone();
+                    }
+                }
+                let keys = [("Key", "token")];
+                let operation = operation(version, "/send", "query", &keys, json!([parameter]));
+                let request = || {
+                    if whole {
+                        let field = FormField::value("token", &value, Limits::default());
+                        let field = field.unwrap().named_properties();
+                        operation.request().querystring_fields("filter", [field])
+                    } else {
+                        (operation.request()).parameter(ParameterLocation::Query, "token", &value)
+                    }
+                };
+                let case = format!("{version} {whole} {style} {value}");
+                let with = request().credential("Key", key("s")).prepare().unwrap();
+                let key = if supplies { "" } else { "&token=s" };
+                assert_eq!(
+                    with.target(),
+                    format!("{ORIGIN}/send?{sent}{key}"),
+                    "{case}"
+                );
+                assert_eq!(with.credential_schemes(), ["Key"], "{case}");
+                // Without a credential the call lacks the key, and says so.
+                let without = request().prepare().map(|r| r.target().to_owned());
+                let without = without.map_err(|error| error.code());
+                let expected = if supplies {
+                    Ok(format!("{ORIGIN}/send?{sent}"))
+                } else {
+                    Err(Code::MissingCredential)
+                };
+                assert_eq!(without, expected, "{case}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_whole_query_form_writes_the_key_that_it_declares() {
     for (name, wire) in [("access key", "access+key"), ("%", "%25"), ("", "")] {
