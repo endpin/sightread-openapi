@@ -191,6 +191,14 @@ fn text_outside_form_data_names_its_charset() {
         mixed(text(labelled), json!(["é"])).unwrap(),
         wire(&[(&format!("Content-Type: {labelled}"), "é")])
     );
+    let xml = "application/xml; charset=utf-8";
+    assert_eq!(
+        mixed(text(xml), json!(["é", "QUJD"])).unwrap(),
+        wire(&[
+            (&format!("Content-Type: {xml}"), "é"),
+            (&format!("Content-Type: {xml}"), "QUJD"),
+        ])
+    );
     let error = mixed(text("text/html"), json!(["é"])).unwrap_err();
     assert_eq!(reason(&error), Some(FormReason::UnsupportedCoding));
     // RFC 7578 gives form data UTF-8.

@@ -25,6 +25,14 @@ with a declared non-identity transfer coding carry the supplied text and one
 `binary` send a `Part::bytes` payload unchanged. For a text value, supply canonical Base64.
 For example, `"dGVzdA=="` sends the four bytes of `test`.
 
+The media type of a part or field says what a string stands for. Under JSON it is a JSON
+string. It is text under `text/*` and under any other type with a `charset`, as in
+`application/xml; charset=utf-8`, and a number or boolean is then its text. Under every other
+type it is the canonical Base64 of the content: a multipart part sends the bytes, with the
+filename `blob` where none is given in form data, and a URL-encoded field sends the Base64. To
+send bytes under any type, also one with a `charset`, supply `Part::bytes`. A declared transfer
+or content coding is the exception above.
+
 ## Lists of parts and nested content
 
 OpenAPI 3.2 also describes multipart content by position. `RequestBuilder::multipart(parts)`

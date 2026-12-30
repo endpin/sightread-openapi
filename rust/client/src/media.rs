@@ -129,6 +129,12 @@ impl MediaType {
         matches!(&*self.essence, "application/json" | "text/json")
             || self.essence.ends_with("+json")
     }
+    /// Whether content of this type is text other than JSON: any `text/*` type, and any type
+    /// with a `charset`, which says how characters are encoded.
+    pub(crate) fn is_text(&self) -> bool {
+        !self.is_json()
+            && (self.essence.starts_with("text/") || self.parameter("charset").is_some())
+    }
 }
 impl fmt::Display for MediaType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

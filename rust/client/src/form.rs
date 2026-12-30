@@ -1794,10 +1794,7 @@ fn plan_one<'a>(
         });
     let charset = parsed.parameter("charset");
     // US-ASCII text has the same bytes in UTF-8, and so has encoded text.
-    let us_ascii = charset.is_some_and(|v| v == "us-ascii")
-        && multipart
-        && parsed.essence.starts_with("text/")
-        && !parsed.is_json();
+    let us_ascii = charset.is_some_and(|v| v == "us-ascii") && multipart && parsed.is_text();
     if !us_ascii && charset.is_some_and(|v| v != "utf-8") {
         return Err(located(
             source,
@@ -1830,7 +1827,7 @@ fn plan_one<'a>(
             FormReason::StructuredMultipart,
         ));
     }
-    let binary_media = !parsed.is_json() && !parsed.essence.starts_with("text/");
+    let binary_media = !parsed.is_json() && !parsed.is_text();
     let mut transfer = None;
     let piece = match payload {
         Payload::Parts(_) | Payload::Fields(_) | Payload::Items(_) => {
@@ -1887,7 +1884,7 @@ fn plan_one<'a>(
             Piece::Bytes(b.clone())
         }
         Payload::Value(v) if parsed.is_json() => Piece::Json(v.clone()),
-        Payload::Value(v) if parsed.essence.starts_with("text/") => {
+        Payload::Value(v) if parsed.is_text() => {
             let piece = scalar_piece(v, work.limits.body_bytes)?;
             // RFC 2046 §4.1.2 reads text without a charset as US-ASCII. RFC 7578 §5.1.2 has
             // form data use UTF-8 instead. RFC 7303 §9.2 and §9.4 give the XML types a charset.
@@ -2113,7 +2110,7 @@ fn choose_part_media(
                 charset,
                 coded,
                 !coded && key.is_json(),
-                !coded && key.essence.starts_with("text/"),
+                !coded && key.is_text(),
             );
             compatible &= !key.essence.contains('*') && *first.get_or_insert(codec) == codec;
         }

@@ -1,5 +1,15 @@
 # Unreleased (0.0.0)
 
+- **Changed request**: a string for a part or form field whose type is neither JSON nor `text/*` but
+  has a `charset`, such as `application/xml; charset=utf-8` in the OpenAPI examples, is its text. It
+  was taken as Base64: `QUJD` went out as the bytes `ABC` with `filename="blob"`, and `<a/>` was
+  refused. Now both go out as they are. Such a part has no `filename="blob"`, also where the string
+  has a content coding. A number or boolean is its text there too, and in multipart
+  `charset=us-ascii` is accepted for US-ASCII text, as under `text/*`. `Part::bytes` sends bytes under
+  these types as before, and a string under a type without a `charset`, such as `application/xml`, is
+  still Base64. A list of types for a URL-encoded field needs a choice where one entry is such text
+  and another is Base64. `application/json, text/json` no longer needs one.
+
 - Send an API key in the query under any name that a query parameter can have, encoded in the same
   way: `access key` as `access%20key=…`, `%` as `%25=…` and an empty name as `?=…`. OpenAPI calls it
   the name of the "query or cookie parameter to be used" and does not limit it. Only a token was
