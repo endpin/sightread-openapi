@@ -1,6 +1,6 @@
 //! Media types and media ranges, as RFC 9110 section 8.3.1 writes them.
 use crate::{Diagnostic, diagnostics::Code, prepare::token};
-use std::fmt;
+use std::{borrow::Cow, fmt, ops::Range};
 
 /// A media type, or a media range such as `text/*`, read from one field value or key.
 ///
@@ -13,11 +13,40 @@ pub struct MediaType {
     pub(crate) essence: String,
     parameters: Vec<(String, String)>,
 }
+/// How many characters at the start of `text` a token can hold.
+fn token_length(text: &str) -> usize {
+    text.bytes().position(|b| !token(b)).unwrap_or(text.len())
+}
 impl MediaType {
     /// Read `type "/" subtype *( OWS ";" OWS [ parameter ] )`. `*` is a character a type or
     /// subtype can hold, so ranges are read too. `None` for any other text, a list of media
     /// types included.
     pub fn parse(text: &str) -> Option<Self> {
+        Self::read(text, None)
+    }
+    /// Read a `content` key of OpenAPI 3.2: as [`Self::parse`], but a parameter value that is a
+    /// media type may lack its quotes, as in `multipart/related; type=text/html`, which OAS 3.2.1
+    /// section 4.15.4.7 writes. No earlier edition has such a key.
+    pub fn parse_key(text: &str) -> Option<Self> {
+        Self::read(text, Some(&mut Vec::new()))
+    }
+    /// A key that [`Self::parse_key`] reads, as a `Content-Type` holds it: a value that lacks its
+    /// quotes gets them (RFC 9110 section 5.6.6), and all else stays as written.
+    pub fn with_quotes(key: &str) -> Cow<'_, str> {
+        let mut bare = Vec::new();
+        if Self::read(key, Some(&mut bare)).is_none() || bare.is_empty() {
+            return key.into();
+        }
+        let (mut quoted, mut written) = (String::with_capacity(key.len() + 2 * bare.len()), 0);
+        for value in bare {
+            quoted.push_str(&key[written..value.start]);
+            written = value.end;
+            quoted.extend(["\"", &key[value], "\""]);
+        }
+        (quoted + &key[written..]).into()
+    }
+    /// With `bare`, a value can be a media type without quotes, and its place is added there.
+    fn read(text: &str, mut bare: Option<&mut Vec<Range<usize>>>) -> Option<Self> {
         let is_token = |text: &str| !text.is_empty() && text.bytes().all(token);
         let (essence, mut rest) = text.split_once(';').unwrap_or((text, ""));
         let essence = essence.trim_end_matches([' ', '\t']);
@@ -48,7 +77,16 @@ impl MediaType {
                     value.push(c);
                 }
             } else {
-                let end = after.bytes().position(|b| !token(b)).unwrap_or(after.len());
+                let mut end = token_length(after);
+                if let Some(bare) = &mut bare
+                    && let Some(subtype) = after[end..].strip_prefix('/')
+                    && token_length(subtype) > 0
+                    && end > 0
+                {
+                    end += 1 + token_length(subtype);
+                    let start = text.len() - after.len();
+                    bare.push(start..start + end);
+                }
                 value.push_str(&after[..end]);
                 rest = &after[end..];
                 if end == 0 {
@@ -153,7 +191,28 @@ impl fmt::Display for MediaType {
 /// A media type this client can send or match: no parameter name is repeated, and `*` is
 /// nowhere but, when `ranges` are allowed, in `*/*`, `type/*` and `type/*+suffix`.
 pub(crate) fn parse_media(s: &str, ranges: bool) -> Result<MediaType, Diagnostic> {
-    MediaType::parse(s.trim_matches([' ', '\t']))
+    usable(MediaType::parse(s.trim_matches([' ', '\t'])), ranges)
+}
+impl crate::inspect::Edition {
+    /// As [`parse_media`], a `content` key of this edition, or a type chosen from such keys.
+    pub(crate) fn parse_key(self, s: &str, ranges: bool) -> Result<MediaType, Diagnostic> {
+        if self != Self::OpenApi32 {
+            return parse_media(s, ranges);
+        }
+        usable(MediaType::parse_key(s.trim_matches([' ', '\t'])), ranges)
+    }
+}
+impl crate::Operation {
+    /// [`parse_key`](crate::inspect::Edition::parse_key) in the edition of this operation.
+    pub(crate) fn parse_key(&self, s: &str, ranges: bool) -> Result<MediaType, Diagnostic> {
+        match self.store.edition {
+            Ok(edition) => edition.parse_key(s, ranges),
+            Err(_) => parse_media(s, ranges),
+        }
+    }
+}
+fn usable(media: Option<MediaType>, ranges: bool) -> Result<MediaType, Diagnostic> {
+    media
         .filter(|media| {
             let (ty, sub) = (media.top_level(), media.subtype());
             let range = media.essence == "*/*"
@@ -189,6 +248,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_key_may_hold_a_media_type_without_quotes() {
+        for (key, read) in [
+            (
+                "multipart/related; type=text/html;a=b",
+                Some("multipart/related; a=b; type=\"text/html\""),
+            ),
+            (
+                "multipart/related; type=\"text/html\"",
+                Some("multipart/related; type=\"text/html\""),
+            ),
+            ("a/b; c=d", Some("a/b; c=d")),
+            ("a/b; c=d/", None),
+            ("a/b; c=/d", None),
+            ("a/b; c=d/e/f", None),
+        ] {
+            let media = MediaType::parse_key(key);
+            assert_eq!(media.map(|m| m.to_string()).as_deref(), read, "{key}");
+        }
+    }
+    #[test]
+    fn only_the_missing_quotes_are_added_to_a_key() {
+        for (key, quoted) in [
+            (
+                "Multipart/Related ;Type=Text/HTML;a=b; é=\"x/y\" ;c=d/e ",
+                "Multipart/Related ;Type=Text/HTML;a=b; é=\"x/y\" ;c=d/e ",
+            ),
+            (
+                "Multipart/Related ;Type=Text/HTML;a=b; f=\"é/y\" ;c=d/e ",
+                "Multipart/Related ;Type=\"Text/HTML\";a=b; f=\"é/y\" ;c=\"d/e\" ",
+            ),
+            ("a/b; c=d", "a/b; c=d"),
+            ("a/b; c=d/e/f", "a/b; c=d/e/f"),
+            ("json", "json"),
+        ] {
+            assert_eq!(MediaType::with_quotes(key), quoted);
+        }
+    }
+    #[test]
     fn media_types_parse_as_one_type_with_parameters() {
         for (value, read) in [
             ("application/json", Some("application/json")),
@@ -211,6 +308,7 @@ mod tests {
                 "text/plain; charset=b; charset=a",
                 Some("text/plain; charset=b; charset=a"),
             ),
+            ("multipart/related; type=text/html", None),
             ("*/*", Some("*/*")),
             ("*/json", Some("*/json")),
             ("text/plain, application/json", None),

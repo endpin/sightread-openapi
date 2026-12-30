@@ -975,7 +975,7 @@ pub(crate) fn encode<'a>(
     work: &mut Work<'_>,
 ) -> Result<(Arc<[u8]>, String), Diagnostic> {
     let graph = work.graph;
-    let parsed = crate::prepare::parse_media(selected, false)?;
+    let parsed = edition.parse_key(selected, false)?;
     let multipart = parsed.essence == "multipart/form-data";
     if !multipart && parsed.essence != "application/x-www-form-urlencoded" {
         return Err(located(

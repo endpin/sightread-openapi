@@ -1033,7 +1033,7 @@ impl Operation {
             .ok_or_else(|| content.error(Code::InvalidDeclaration))?
             // Only syntactically valid media keys govern a representation. Exclude
             // other entries before inspecting their value; raw declarations retain them.
-            .filter(|(key, _)| parse_media(key, true).is_ok())
+            .filter(|(key, _)| self.parse_key(key, true).is_ok())
             .map(|(key, value)| self.media_declaration(key, value, work))
             .collect()
     }
@@ -1115,10 +1115,10 @@ impl Operation {
             return Ok(None);
         }
         let (key, value) = entries.next().unwrap();
-        if parse_media(key, true).is_ok() {
+        if self.parse_key(key, true).is_ok() {
             return Ok(None);
         }
-        parse_media(selected, false)?;
+        self.parse_key(selected, false)?;
         self.media_declaration(selected, value, work).map(Some)
     }
     // The protocol target is shared by body descriptions and content parameters.
@@ -1739,7 +1739,7 @@ impl Operation {
                 ignored_media: if keys_only {
                     Vec::new()
                 } else {
-                    ignored_media(&declaration.target, &mut work)?
+                    ignored_media(self, &declaration.target, &mut work)?
                 },
                 declaration,
                 media: media
@@ -2386,7 +2386,7 @@ impl Operation {
                 }
                 let (key, value) = entries.next().unwrap();
                 // Any other type is read below, as for each parameter with `content`.
-                let media = parse_media(key, true)?;
+                let media = self.parse_key(key, true)?;
                 if media.essence == "application/x-www-form-urlencoded" {
                     Some(Box::new(self.media_declaration(key, value, work)?))
                 } else {
@@ -2494,7 +2494,8 @@ impl Operation {
                 }
                 let (media_type, authored) = content.members().unwrap().next().unwrap();
                 let media_type = work.text(&authored, media_type)?;
-                let parsed = parse_media(&media_type, true)
+                let parsed = self
+                    .parse_key(&media_type, true)
                     .map_err(|_| authored.error(Code::InvalidDeclaration))?;
                 // A range names no one media type, but a parameter holds text, so these
                 // two are read as text/plain.
@@ -4069,7 +4070,9 @@ pub(crate) fn part_header(
             let (Some((media, authored)), None) = (entries.next(), entries.next()) else {
                 return Err(invalid(&content));
             };
-            let media = parse_media(media, true).map_err(|_| invalid(&authored))?;
+            let media = Edition::OpenApi32
+                .parse_key(media, true)
+                .map_err(|_| invalid(&authored))?;
             if authored.get("$ref").is_some() {
                 work.resolve(graph, &authored, ReferenceKind::MediaType)?;
             }
@@ -4516,7 +4519,7 @@ fn admit_response_keys(node: &Value, work: &mut DescriptorWork<'_>) -> Result<()
         {
             work.entry(&value)?;
             work.admit_text(&value, key)?;
-            if parse_media(key, true).is_err() {
+            if Edition::OpenApi32.parse_key(key, true).is_err() {
                 continue;
             }
             if value.kind() != ValueKind::Object {
@@ -4533,6 +4536,7 @@ fn admit_response_keys(node: &Value, work: &mut DescriptorWork<'_>) -> Result<()
 }
 
 pub(crate) fn ignored_media(
+    operation: &Operation,
     node: &Value,
     work: &mut DescriptorWork<'_>,
 ) -> Result<Vec<(String, Code)>, Diagnostic> {
@@ -4541,7 +4545,7 @@ pub(crate) fn ignored_media(
         && let Some(entries) = content.members()
     {
         for (key, v) in entries {
-            if let Err(e) = parse_media(key, true) {
+            if let Err(e) = operation.parse_key(key, true) {
                 work.entry(&v)?;
                 ignored.push((work.text(&v, key)?, e.code()));
             }
@@ -4603,7 +4607,7 @@ fn event_stream_available(
         let mut rank = None;
         for (name, value) in content.members().into_iter().flatten() {
             work.admit_text(&value, name)?;
-            let Ok(key) = parse_media(name, false) else {
+            let Ok(key) = operation.parse_key(name, false) else {
                 continue;
             };
             if !accepts_choice(&key, selected) {
@@ -4649,7 +4653,9 @@ fn accept_header(
     use std::collections::BTreeSet;
     let limits = &operation.store.limits;
     let openapi32 = operation.store.edition == Ok(Edition::OpenApi32);
-    let selected = selected.map(|s| parse_media(s, false)).transpose()?;
+    let selected = selected
+        .map(|s| operation.parse_key(s, false))
+        .transpose()?;
     let mut ranges = BTreeSet::new();
     let mut matched = false;
     let mut success_keys = false;
@@ -4672,7 +4678,7 @@ fn accept_header(
         // A content that is no object matches nothing, as a malformed key does.
         for (name, _) in content.members().into_iter().flatten() {
             success_keys |= success;
-            let Ok(range) = parse_media(name, true) else {
+            let Ok(range) = operation.parse_key(name, true) else {
                 continue;
             };
             if openapi32
@@ -4890,7 +4896,7 @@ fn prepare_body(
     };
     let mut entries = Vec::new();
     for m in decl.media.iter().chain(&completed) {
-        if let Ok(key) = parse_media(&m.media_type, true) {
+        if let Ok(key) = edition.parse_key(&m.media_type, true) {
             entries.push((m, key));
         }
     }
@@ -4915,7 +4921,9 @@ fn prepare_body(
             && excluded_sequence(&key.essence)
     };
     let (selected, representation) = if let Some(selected) = &input.selection.media {
-        let key = parse_media(selected, false).map_err(|e| source.error(e.code))?;
+        let key = edition
+            .parse_key(selected, false)
+            .map_err(|e| source.error(e.code))?;
         let mut best = None;
         let mut tied = false;
         for (m, pattern) in &entries {
@@ -4993,6 +5001,7 @@ fn prepare_body(
             );
         }
     };
+    let selected = MediaType::with_quotes(selected.trim_matches([' ', '\t'])).into_owned();
     if edition == Edition::Swagger20
         && source
             .get("in")
@@ -5036,7 +5045,7 @@ fn prepare_body(
                     v.raw().len(),
                 )));
             }
-            if !parse_media(&selected, false)?.is_json() {
+            if !edition.parse_key(&selected, false)?.is_json() {
                 return Err(source.error(Code::UnsupportedMedia));
             }
             (Arc::<[u8]>::from(v.raw().as_bytes()), "json")

@@ -555,11 +555,9 @@ impl Operation {
             .media
             .into_iter()
             .filter_map(|m| {
-                crate::prepare::parse_media(&m.media_type, true)
-                    .ok()
-                    .and_then(|key| {
-                        crate::prepare::media_matches(&key, selected).map(|rank| (rank, m))
-                    })
+                self.parse_key(&m.media_type, true).ok().and_then(|key| {
+                    crate::prepare::media_matches(&key, selected).map(|rank| (rank, m))
+                })
             })
             .collect::<Vec<_>>();
         matching.sort_by_key(|(rank, _)| *rank);
@@ -636,7 +634,7 @@ impl Operation {
         facts: &mut FactWork<'_>,
     ) -> Result<RequestBodyDescription, Diagnostic> {
         Ok(RequestBodyDescription {
-            ignored_media: crate::prepare::ignored_media(&body.declaration.target, work)?,
+            ignored_media: crate::prepare::ignored_media(self, &body.declaration.target, work)?,
             declaration: body.declaration,
             required: body.required,
             media: body
@@ -720,7 +718,7 @@ impl Operation {
         work: &mut DescriptorWork<'_>,
         facts: &mut FactWork<'_>,
     ) -> Result<BodyFields, Diagnostic> {
-        let parsed = crate::prepare::parse_media(&media.media_type, true)?;
+        let parsed = self.parse_key(&media.media_type, true)?;
         if !parsed.essence.starts_with("multipart/")
             && parsed.essence != "application/x-www-form-urlencoded"
         {
@@ -836,8 +834,8 @@ impl Operation {
         if !(schema.value.get("$ref").is_some() && !schema.profile.modern())
             && let Some(properties) = schema.value.get("properties")
         {
-            let multipart = crate::prepare::parse_media(&media.media_type, true)?.essence
-                == "multipart/form-data";
+            let multipart =
+                self.parse_key(&media.media_type, true)?.essence == "multipart/form-data";
             for (name, property) in properties
                 .members()
                 .ok_or_else(|| properties.error(Code::InvalidDeclaration))?
@@ -908,7 +906,7 @@ impl Operation {
         let body = self
             .body_description(&mut work)?
             .ok_or_else(|| self.value().error(Code::InvalidSelection))?;
-        let selected = crate::prepare::parse_media(media_type, false)?;
+        let selected = self.parse_key(media_type, false)?;
         if !matches!(
             selected.essence.as_str(),
             "multipart/form-data" | "application/x-www-form-urlencoded"

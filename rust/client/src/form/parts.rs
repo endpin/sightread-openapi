@@ -70,7 +70,7 @@ pub(crate) fn encode_list(
     work: &mut Work<'_>,
 ) -> Result<(Arc<[u8]>, String), Diagnostic> {
     let source = &media.authored;
-    let parsed = crate::prepare::parse_media(selected, false)?;
+    let parsed = edition.parse_key(selected, false)?;
     // Earlier editions describe no multipart content by position.
     if edition != Edition::OpenApi32 || !list.fits(&parsed.essence) {
         return Err(structure(source));

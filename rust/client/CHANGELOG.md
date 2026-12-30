@@ -93,6 +93,12 @@
 
   An empty array has no item, so `[]` is no longer refused for item schemas that such a keyword gives.
 
+- Accept a `content` key of OpenAPI 3.2 whose parameter value is a media type without quotes, as in
+  `multipart/related; type=text/html` of OAS 3.2.1 §4.15.4.7. A caller can name the media type in the
+  same way. `Content-Type` has the quotes that RFC 9110 §5.6.6 asks for, and is otherwise as written.
+  Such a key was refused, as it still is in every other edition. `MediaType::parse_key` reads such a
+  key, and `MediaType::with_quotes` adds the quotes.
+
 - Send a string of OpenAPI 3.0 with `format: byte` whatever types its `anyOf` and `oneOf` name, as in
   `{"type":"string","format":"byte","anyOf":[{"type":"integer"}]}`. OpenAPI 3.0 reads neither for the
   media type of a part. Such a part without a declared media type was refused.
