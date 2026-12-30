@@ -902,6 +902,7 @@ fn lists(edition: &str, schema: &Json, value: &Json) -> Vec<Result<String, Code>
         (nested, json!([value])),
     ] {
         let spec = json!({"openapi":edition,"servers":[{"url":"https://api.example"}],
+            "components":{"schemas":{"Old":{"$schema":DRAFT_7,"anyOf":[{"type":"string"}]}}},
             "paths":{"/":{"post":{"operationId":"send","requestBody":{"content":{mixed:declared}}}}}});
         let document = Document::parse(spec.to_string(), None, Limits::default()).unwrap();
         let parts = parts.as_array().unwrap().iter();
@@ -1301,6 +1302,21 @@ fn a_refusal_inside_a_nested_keyword_sends_nothing() {
     }
 }
 
+/// The multipart body of the field `v` with `value`, beside a field that has a part.
+fn beside(schema: &Json, value: &Json) -> Result<String, Code> {
+    let spec = json!({"openapi":"3.2.1","servers":[{"url":"https://api.example"}],
+        "components":{"schemas":{"Old":{"$schema":DRAFT_7,"anyOf":[{"type":"string"}]}}},
+        "paths":{"/":{"post":{"operationId":"send","requestBody":{"content":{
+            "multipart/form-data":{"schema":{"properties":{"v":schema}}}}}}}}});
+    let document = Document::parse(spec.to_string(), None, Limits::default()).unwrap();
+    let list = FormField::exact("v", exact(value)).named_properties();
+    let other = FormField::exact("w", exact(&json!("b"))).named_properties();
+    let request = document.operation_id("send").unwrap().request();
+    let request = request.form_fields([list, other]).prepare();
+    let request = request.map_err(|e| e.code())?;
+    Ok(String::from_utf8(request.body().unwrap().to_vec()).unwrap())
+}
+
 /// An empty list has no item, so what describes one refuses nothing.
 #[test]
 fn an_empty_list_needs_no_item_schema() {
@@ -1322,16 +1338,28 @@ fn an_empty_list_needs_no_item_schema() {
         ] {
             let schema = json!({combiner:entries});
             let expected = lists("3.2.1", &bare, &json!([]));
-            assert!(expected[0].is_ok(), "{expected:?}");
+            // It gives a form no pair. A multipart body without a part does not exist (RFC 2046
+            // section 5.1.1), so there another field has to give one.
+            for (at, sent) in expected.iter().enumerate() {
+                match at {
+                    1 => assert_eq!(sent.as_deref(), Ok("https://api.example/")),
+                    3 => assert_eq!(sent.as_deref(), Ok("https://api.example/?")),
+                    _ => assert_eq!(*sent, Err(Code::UnsupportedValue), "{at}"),
+                }
+            }
             assert_eq!(lists("3.2.1", &schema, &json!([])), expected, "{schema}");
-            assert!(
-                lists("3.2.1", &schema, &json!(["a"]))[0].is_err(),
-                "{schema}"
-            );
+            let expected = beside(&bare, &json!([])).unwrap();
+            assert!(expected.contains("name=\"w\""), "{expected}");
+            assert!(!expected.contains("name=\"v\""), "{expected}");
+            assert_eq!(beside(&schema, &json!([])), Ok(expected), "{schema}");
+            assert!(beside(&schema, &json!(["a"])).is_err(), "{schema}");
         }
         // One that no value satisfies is still refused.
         let schema = json!({"type":"array",combiner:[false]});
-        assert!(lists("3.2.1", &schema, &json!([]))[0].is_err());
+        let sent = lists("3.2.1", &schema, &json!([]));
+        for sent in [&sent[1], &sent[3], &beside(&schema, &json!([]))] {
+            assert_eq!(*sent, Err(Code::UnsupportedSchema));
+        }
     }
 }
 
