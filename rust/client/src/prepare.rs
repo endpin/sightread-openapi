@@ -2825,6 +2825,8 @@ impl Operation {
     }
     /// Build the Accept field for a concrete success media type and the status
     /// codes whose error representations the caller wants to negotiate.
+    /// The type matches a declared range when each parameter that both name has an equal value, so
+    /// text/plain matches a declared text/plain; charset=utf-8. Accept gets the type as given.
     /// In OpenAPI 3.2, explicitly selecting text/event-stream may use concrete
     /// declarations. This does not offer SSE automatically or validate payloads.
     /// A matching wildcard alone still allows an Accept header and says nothing
@@ -4594,40 +4596,47 @@ fn event_stream_available(
         let Some(content) = response.get("content") else {
             continue;
         };
-        let mut best = None;
-        let mut tied = false;
+        // The closest keys: those with the most parameters that the choice names, then those
+        // with the fewest others. Several can be equally close, such as two charsets when the
+        // choice names none.
+        let mut closest: Vec<(MediaType, Value)> = Vec::new();
+        let mut rank = None;
         for (name, value) in content.members().into_iter().flatten() {
             work.admit_text(&value, name)?;
             let Ok(key) = parse_media(name, false) else {
                 continue;
             };
-            // A weight is not compared. The same key without one goes first.
-            let unweighted = key.parameter("q").is_none();
-            let key = key.without_weight();
-            if let Some(rank) = media_matches(&key, selected).map(|rank| (rank, unweighted)) {
-                if best.as_ref().is_none_or(|(old, _)| rank > *old) {
-                    best = Some((rank, value));
-                    tied = false;
-                } else if best.as_ref().is_some_and(|(old, _)| rank == *old) {
-                    tied = true;
+            if !accepts_choice(&key, selected) {
+                continue;
+            }
+            let named = |(name, _): &(&str, &str)| selected.parameter(name).is_some();
+            let shared = key.parameters().filter(named).count();
+            let others = key.parameters().count() - shared;
+            let next = Some((shared, std::cmp::Reverse(others)));
+            if next > rank {
+                rank = next;
+                closest.clear();
+            }
+            if next == rank {
+                if closest.iter().any(|(other, _)| *other == key) {
+                    return Err(content.error(Code::AmbiguousSelection));
+                }
+                closest.push((key, value));
+            }
+        }
+        for (_, entry) in &closest {
+            let media = operation.resolve_media(entry, &mut work)?;
+            // Whole-stream and per-item schemas are independently optional.
+            // Header negotiation checks their shapes, not their contents.
+            for field in ["schema", "itemSchema"] {
+                if let Some(schema) = media.get(field)
+                    && !matches!(schema.kind(), ValueKind::Object | ValueKind::Boolean)
+                {
+                    return Err(schema.error(Code::InvalidDeclaration));
                 }
             }
+            found = true;
         }
-        if tied {
-            return Err(content.error(Code::AmbiguousSelection));
-        }
-        let Some((_, entry)) = best else { continue };
-        let media = operation.resolve_media(&entry, &mut work)?;
-        // Whole-stream and per-item schemas are independently optional.
-        // Header negotiation checks their shapes, not their contents.
-        for field in ["schema", "itemSchema"] {
-            if let Some(schema) = media.get(field)
-                && !matches!(schema.kind(), ValueKind::Object | ValueKind::Boolean)
-            {
-                return Err(schema.error(Code::InvalidDeclaration));
-            }
-        }
-        found = true;
     }
     Ok(found)
 }

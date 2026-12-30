@@ -14,11 +14,6 @@ pub struct MediaType {
     parameters: Vec<(String, String)>,
 }
 impl MediaType {
-    /// Without `q`, which is a weight in `Accept` (RFC 9110 §12.5.1).
-    pub(crate) fn without_weight(mut self) -> Self {
-        self.parameters.retain(|(name, _)| name != "q");
-        self
-    }
     /// Read `type "/" subtype *( OWS ";" OWS [ parameter ] )`. `*` is a character a type or
     /// subtype can hold, so ranges are read too. `None` for any other text, a list of media
     /// types included.

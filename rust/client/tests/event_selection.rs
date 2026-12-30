@@ -223,6 +223,47 @@ fn status_and_parameter_precedence_limit_which_entries_are_resolved() {
 }
 
 #[test]
+fn a_choice_compares_only_the_parameters_that_both_name() {
+    let latin = "text/event-stream; charset=iso-8859-1";
+    let utf8 = "text/event-stream; charset=utf-8";
+    let missing = json!({"$ref":"#/components/mediaTypes/Unknown"});
+    let declared = |media: Value| operation(json!({"200":{"content":media}}), json!({}));
+    // `Accept` names the choice, not the declared parameters.
+    stream(&declared(json!({(utf8):{}})));
+    stream(&declared(
+        json!({"text/event-stream; charset=utf-8; q=0.5":{}}),
+    ));
+    let accept = |media: Value, choice: &str| {
+        let field = declared(media).accept(Some(choice), &[]);
+        field.map(|field| String::from_utf8(field.unwrap().value().to_vec()).unwrap())
+    };
+    assert_eq!(accept(json!({(EVENT):{}}), utf8).unwrap(), utf8);
+    let both = "text/event-stream; charset=utf-8; version=1";
+    assert_eq!(
+        accept(json!({"text/event-stream; charset=utf-8; a=b":{}}), both).unwrap(),
+        both
+    );
+    // A parameter that both name must be equal.
+    assert_eq!(
+        accept(json!({(latin):{}}), utf8).unwrap_err().code(),
+        Code::InvalidMedia
+    );
+    // The key with the parameter that the choice names is closer than one without it.
+    assert_eq!(
+        accept(json!({(utf8):{},(EVENT):missing.clone()}), utf8).unwrap(),
+        utf8
+    );
+    // Two charsets are equally close to a choice without one, so each must resolve.
+    stream(&declared(json!({(utf8):{},(latin):{}})));
+    assert_eq!(
+        accept(json!({(utf8):{},(latin):missing}), EVENT)
+            .unwrap_err()
+            .code(),
+        Code::MissingReference
+    );
+}
+
+#[test]
 fn explicit_wildcard_behavior_and_preparation_cancellation_stay_independent() {
     let op = operation(json!({"200":{"content":{"text/*":{}}}}), json!({}));
     stream(&op);

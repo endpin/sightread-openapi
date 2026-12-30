@@ -1,5 +1,12 @@
 # Unreleased (0.0.0)
 
+- **Changed request**: under OpenAPI 3.2, `Operation::accept` with `text/event-stream` matches a
+  declared `text/event-stream; charset=utf-8`. It gave `InvalidMedia`, because an event stream key
+  matched only when the choice named all its parameters. Now only a parameter that both name must be
+  equal, as for every other response type. `Accept` gets the type as given. Where keys with different
+  parameters are equally close to the choice, each must resolve. `AmbiguousSelection` is left for the
+  same type written twice.
+
 - **Changed request**: a declared response type with a `q` parameter, such as
   `application/json; q=0.5`, matches the type given to `Operation::accept`. It gave `InvalidMedia`.
   The declared type itself is left out of `Accept`, which would read `q` as a weight (RFC 9110
