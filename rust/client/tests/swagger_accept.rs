@@ -147,7 +147,6 @@ fn malformed_lists_are_located_and_do_not_change_automatic_requests() {
             "/produces/1",
             Code::InvalidDeclaration,
         ),
-        (json!(["text/plain;q=0"]), "/produces/0", Code::InvalidMedia),
     ] {
         let op = operation(
             json!({"produces":list}),
@@ -178,6 +177,32 @@ fn an_entry_that_is_no_media_type_is_left_out() {
     assert!(none.accept(None, &[]).unwrap().is_none());
     let error = none.accept(Some("text/plain"), &[]).unwrap_err();
     assert_eq!(error.code(), Code::InvalidMedia);
+}
+/// `Accept` would read a `q` as a weight (RFC 9110 §12.5.1), so an entry with one is not
+/// written, but a chosen type can match it.
+#[test]
+fn an_entry_with_a_weight_is_only_matched() {
+    let body = json!({"description": "ok", "schema": {}});
+    let of = |list| {
+        let responses = json!({"200": body, "500": body});
+        operation(
+            json!({"produces": list}),
+            "get",
+            json!({"responses": responses}),
+        )
+    };
+    let op = of(json!(["application/json;Q=0.5", "text/plain"]));
+    assert_eq!(rendered(&op, None, &[]), "text/plain");
+    let json = Some("application/json");
+    assert_eq!(rendered(&op, json, &[]), "application/json");
+    assert_eq!(rendered(&op, json, &[500]), "application/json, text/plain");
+    let only = of(json!(["application/json;q=0.5"]));
+    assert!(only.accept(None, &[]).unwrap().is_none());
+    assert_eq!(rendered(&only, json, &[]), "application/json");
+    for other in ["text/plain", "application/json;q=0.5"] {
+        let error = only.accept(Some(other), &[]).unwrap_err();
+        assert_eq!(error.code(), Code::InvalidMedia, "{other}");
+    }
 }
 #[test]
 fn canonical_expansion_and_caller_input_are_bounded() {

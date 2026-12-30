@@ -192,6 +192,16 @@ fn status_and_parameter_precedence_limit_which_entries_are_resolved() {
         b"text/event-stream; charset=utf-8, text/plain"
     );
     assert!(op.accept(Some(EVENT), &[]).is_err());
+    // A weight belongs to `Accept` (RFC 9110 §12.5.1), so it is not compared.
+    let weighted = "text/event-stream; q=0.5";
+    stream(&operation(
+        json!({"200":{"content":{(weighted):{}}}}),
+        json!({}),
+    ));
+    stream(&operation(
+        json!({"200":{"content":{(EVENT):{},(weighted):{"$ref":"#/unused"}}}}),
+        json!({}),
+    ));
     let tied = operation(
         json!({"200":{"content":{(EVENT):{},"Text/Event-Stream":{}}}}),
         json!({}),

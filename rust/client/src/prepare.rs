@@ -2829,6 +2829,8 @@ impl Operation {
     /// declarations. This does not offer SSE automatically or validate payloads.
     /// A matching wildcard alone still allows an Accept header and says nothing
     /// about the framing or schemas of a response.
+    /// A declared range with a `q` parameter is not written, as Accept would read it as a weight,
+    /// but the media type can match it.
     /// In Swagger 2.0 this uses the effective produces list. None requests
     /// all declared ranges for responses that can have bodies. Supplying a
     /// type requires a matching success representation. This explicit choice
@@ -4599,7 +4601,10 @@ fn event_stream_available(
             let Ok(key) = parse_media(name, false) else {
                 continue;
             };
-            if let Some(rank) = media_matches(&key, selected) {
+            // A weight is not compared. The same key without one goes first.
+            let unweighted = key.parameter("q").is_none();
+            let key = key.without_weight();
+            if let Some(rank) = media_matches(&key, selected).map(|rank| (rank, unweighted)) {
                 if best.as_ref().is_none_or(|(old, _)| rank > *old) {
                     best = Some((rank, value));
                     tied = false;
@@ -4669,13 +4674,15 @@ fn accept_header(
             {
                 continue;
             }
+            // `Accept` would read a `q` as a weight (RFC 9110 §12.5.1), so such a key is not
+            // written there. A type chosen by the caller can still match it.
+            if covers_success && let Some(media) = &selected {
+                matched |= accepts_choice(&range, media);
+            }
             if range.parameter("q").is_some() {
                 continue;
             }
             success_range |= success;
-            if covers_success && let Some(media) = &selected {
-                matched |= accepts_choice(&range, media);
-            }
             if include && ranges.insert(range.to_string()) {
                 bytes = bytes.saturating_add(name.len() + 2);
                 if bytes > limits.document_bytes {
@@ -4789,13 +4796,11 @@ fn swagger_accept(
         let Ok(range) = parse_media(name, true) else {
             continue;
         };
-        if range.parameter("q").is_some() {
-            return Err(item.error(Code::InvalidMedia));
-        }
         if let Some(media) = &choice {
             matched |= accepts_choice(&range, media);
         }
-        if include {
+        // As for a response's media keys, `Accept` would read a `q` as a weight.
+        if include && range.parameter("q").is_none() {
             ranges.insert(range.to_string());
         }
     }

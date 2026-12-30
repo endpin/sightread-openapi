@@ -1,7 +1,7 @@
 #[path = "support/declared_operation.rs"]
 mod support;
 use dynamic_openapi_client::{
-    ArrayFormat, Credential, Document, Limits,
+    ArrayFormat, Credential, Document, Limits, Operation,
     ParameterLocation::{self, Query},
     diagnostics::{Code, DiagnosticReason},
     form::{FormField, FormReason, Part},
@@ -377,6 +377,38 @@ fn generated_accept_skips_weighted_ranges() {
             .value(),
         b"text/plain"
     );
+}
+
+/// `Accept` would read a `q` as a weight (RFC 9110 §12.5.1), so a key with one is not written,
+/// but a chosen type can match it.
+#[test]
+fn a_chosen_type_matches_a_weighted_range() {
+    let of = |ok: serde_json::Value| {
+        let failure = json!({"application/problem+json;q=0.1": {}, "text/html": {}});
+        let responses = json!({
+            "200": {"description": "ok", "content": ok},
+            "500": {"description": "failure", "content": failure}
+        });
+        operation("/", json!({"responses": responses}))
+    };
+    let accept = |op: &Operation, media, failures: &[u16]| {
+        let field = op.accept(media, failures).unwrap()?;
+        Some(String::from_utf8(field.value().to_vec()).unwrap())
+    };
+    let json = Some("application/json");
+    let op = of(json!({"application/json;Q=0.5": {}, "text/plain": {}}));
+    assert_eq!(accept(&op, None, &[]).unwrap(), "text/html, text/plain");
+    assert_eq!(accept(&op, json, &[]).unwrap(), "application/json");
+    let with_failure = accept(&op, json, &[500]).unwrap();
+    assert_eq!(with_failure, "application/json, text/html");
+    // Without another success key nothing is written unless the caller chooses.
+    let only = of(json!({"application/*;q=0.5": {}}));
+    assert_eq!(accept(&only, None, &[]), None);
+    assert_eq!(accept(&only, json, &[]).unwrap(), "application/json");
+    for other in ["text/plain", "application/json;q=0.5"] {
+        let error = only.accept(Some(other), &[]).unwrap_err();
+        assert_eq!(error.code(), Code::InvalidMedia, "{other}");
+    }
 }
 
 #[test]

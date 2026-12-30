@@ -1,5 +1,11 @@
 # Unreleased (0.0.0)
 
+- **Changed request**: a declared response type with a `q` parameter, such as
+  `application/json; q=0.5`, matches the type given to `Operation::accept`. It gave `InvalidMedia`.
+  The declared type itself is left out of `Accept`, which would read `q` as a weight (RFC 9110
+  §12.5.1), as OpenAPI 3.x already did. In Swagger 2.0 one such entry in `produces` made `accept`
+  refuse the whole operation.
+
 - **Changed request**: send the elected query API key beside an exploded `form` object in the field of
   its name that does not write that name. In an OpenAPI 3.2 whole query form, `{"other":"1"}` in the
   member `token` went out as `?other=1`, without the key `token` and without an error, and its pair
