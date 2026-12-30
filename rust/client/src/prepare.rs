@@ -655,22 +655,20 @@ enum Carrier {
     /// A pair in the request's single `Cookie` field.
     Cookie,
 }
-fn decode_query(text: &str) -> Option<String> {
-    uri::percent_decode(&text.replace('+', " ")).ok()
-}
+/// Whether two query components can mean the same. A server may read every `+` in one as
+/// itself or every one as a space, so any reading of one component that equals a reading of
+/// the other counts.
 fn query_component_eq(a: &str, b: &str) -> bool {
-    a == b
-        || uri::percent_decode_bytes(a).is_ok_and(|v| uri::percent_decode_bytes(b).ok() == Some(v))
-        || (a.contains('+') || b.contains('+'))
-            && uri::percent_decode_bytes(&a.replace('+', " "))
-                .is_ok_and(|v| uri::percent_decode_bytes(&b.replace('+', " ")).ok() == Some(v))
+    let readings = |text| [uri::query_bytes(text, b'+'), uri::query_bytes(text, b' ')];
+    let b = readings(b);
+    readings(a).iter().any(|reading| b.contains(reading))
 }
 impl AppliedCredential {
     /// Whether a request with this target and these fields sends the credential.
     /// Preparation refuses a second field under a credential field's name, so a
     /// field of that name, or a `Cookie` field, is the credential's own field; a
     /// redirect only removes fields. A query credential is sent when a pair of
-    /// the target's query percent-decodes to its name and value.
+    /// the target's query decodes to the name and value of the pair that carried it.
     pub(crate) fn carried_by(&self, target: &str, headers: &[Header]) -> bool {
         let named = |name: &str| headers.iter().any(|h| h.name().eq_ignore_ascii_case(name));
         match &self.carrier {
@@ -2711,7 +2709,7 @@ impl Operation {
                             .and_then(|v| ParameterLocation::parse(v.as_str()?))
                         && let Some(key) = scheme.get("name")
                         && let Some(key) = key.as_str()
-                        && cookie_name(key)
+                        && (location == ParameterLocation::Query || cookie_name(key))
                     {
                         if let Some(&i) = fields.get(&field_identity(location, key)) {
                             parameters[i].api_keys.push(work.text(&scheme, name)?);
@@ -3245,7 +3243,7 @@ impl Operation {
                             .pairs
                             .iter()
                             .filter(|(n, _)| {
-                                let name = decode_query(n).unwrap_or_default();
+                                let name = uri::form_decode(n);
                                 name.strip_prefix(p.name())
                                     .is_some_and(|rest| rest.is_empty() || rest.starts_with('['))
                             })
@@ -5314,14 +5312,8 @@ fn apply_security(
                 Carrier::Header(name)
             }
             ParameterLocation::Query => {
-                if name.is_empty() || name.contains('%') && uri::percent_decode(&name).is_err() {
-                    return Err(scheme.error(Code::InvalidQuery));
-                }
                 if fixed_query_names.contains(&name) {
                     return Err(scheme.error(Code::CredentialCollision));
-                }
-                if !name.bytes().all(token) {
-                    return Err(scheme.error(Code::InvalidQuery));
                 }
                 query.push((uri::encode(&name), uri::encode(&value)));
                 Carrier::Query {
@@ -5373,8 +5365,10 @@ impl PreparedRequest {
     /// A request derived by [`follow_redirect`](Self::follow_redirect) lists only
     /// the credentials it still carries: header and cookie credentials while it
     /// keeps their fields, so not after a hop to another origin, and a query
-    /// credential while a pair of its target's query percent-decodes to the key's
-    /// name and value. The names identify schemes, not values; they are safe to log.
+    /// credential while a pair of its target's query decodes to the name and value of
+    /// the pair that carried it, with every `+` read alike, as itself or as a space.
+    /// That is the pair the Paths key places the credential in, if it places it.
+    /// The names identify schemes, not values; they are safe to log.
     pub fn credential_schemes(&self) -> &[String] {
         &self.credential_schemes
     }

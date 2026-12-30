@@ -1,5 +1,22 @@
 # Unreleased (0.0.0)
 
+- Send an API key in the query under any name that a query parameter can have, encoded in the same
+  way: `access key` as `access%20key=…`, `%` as `%25=…` and an empty name as `?=…`. OpenAPI calls it
+  the name of the "query or cookie parameter to be used" and does not limit it. Only a token was
+  accepted, and other names refused with `InvalidQuery`. A declared query parameter, or a member of
+  a declared OpenAPI 3.2 whole query form, now shares its field with a key of its name whatever the
+  name is, as it did for a token. Header and cookie key names are still tokens. `Code::InvalidQuery`
+  is gone, since nothing else gave it.
+
+- Refuse a redirect to an origin outside a query key's grant also when the pair that carried the key
+  has a literal `+` and the `Location` escapes it, as in `?x=pre%2Ba+b` for the Paths key
+  `/?x=pre+{k}` and the key `a b`. The step read each `+` the same way in both pairs, did not
+  recognize this one and followed with it. `credential_schemes` names such a key now too.
+
+- Read a literal pair of the Paths key that has both a bare `%` and an escape or a `+`, such as
+  `?a%20b%=fixed`, under its name `a b%`. A declared parameter or a key of that name did not find
+  it, so both pairs were sent.
+
 - Add `ClientBuilder::dns_resolver` to the native companion, taking `dns::Resolve`, a re-export of
   reqwest's trait, so a host can decide which addresses a name leads to. The client connects only to
   those, also for a redirect that the caller follows. A URL with an IP address and `localhost` need no
@@ -583,7 +600,7 @@
   applied and not listed. On a request derived by `follow_redirect` it lists
   only the credentials still carried: header and cookie credentials while their
   fields remain, and a query key while a pair of the new target's query
-  percent-decodes to its name and value.
+  decodes to the name and value of the pair that carried it.
 
 - Add `ClientBuilder::user_agent` to the native companion. The `User-Agent` is
   sent only on requests whose prepared fields carry none, so a declared header

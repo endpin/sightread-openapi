@@ -298,8 +298,10 @@ A derived request's `credential_schemes()` lists only the credentials it still
 carries. Header and cookie credentials stay listed while their fields remain, so
 not after a hop to another origin, nor a header credential under a content
 field's name once its content is dropped. A query API key is listed while a pair
-of the new target's query percent-decodes to the key's name and value, which
-happens only when the `Location` repeats it. A credential the derived request would
+of the new target's query decodes to the name and value of the pair that carried
+it, with every `+` read alike, as itself or as a space. That is the pair the Paths
+key places the key in, if it places it. This happens only when the `Location`
+repeats that pair. A credential the derived request would
 carry must still be granted its origin: a `Location` that repeats a query API key
 for another origin refuses with `CredentialOrigin` and a `Credential` context, and
 the redirect response stays the final outcome.

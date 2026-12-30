@@ -555,6 +555,119 @@ fn a_location_that_repeats_a_query_credential_outside_its_grant_is_refused() {
     credential_refusal(&error, "key");
 }
 
+/// A request whose one credential is this query key.
+fn query_key(name: &str, key: &str) -> PreparedRequest {
+    let source = serde_json::json!({"openapi":"3.2.1","servers":[{"url":ORIGIN}],
+        "components":{"securitySchemes":{"key":{"type":"apiKey","in":"query","name":name}}},
+        "security":[{"key":[]}],"paths":{"/":{"get":{"operationId":"get"}}}});
+    Document::parse(source.to_string(), None, Limits::default())
+        .unwrap()
+        .operation_id("get")
+        .unwrap()
+        .request()
+        .credential("key", Credential::api_key(key, origins()))
+        .prepare()
+        .unwrap()
+}
+/// The step keeps this query, with the key in it, at the key's origin and nowhere else.
+fn stays_at_its_origin(request: &PreparedRequest, query: &str) {
+    let derived = next(request, 307, &format!("/next?{query}"));
+    assert_eq!(derived.target(), format!("{ORIGIN}/next?{query}"));
+    assert_eq!(derived.credential_schemes(), ["key"], "{query}");
+    let Err(error) = follow(request, 307, &format!("https://other.example/?{query}")) else {
+        panic!("the key follows to another origin in {query}");
+    };
+    credential_refusal(&error, "key");
+}
+
+#[test]
+fn a_redirect_recognizes_a_query_key_by_every_spelling_of_its_name() {
+    for (name, queries) in [
+        (
+            "access key",
+            &[
+                "access%20key=KEY",
+                "access+key=KEY",
+                "%61ccess%20%6bey=KEY",
+                "a=1&access+key=KEY&b=2",
+            ][..],
+        ),
+        ("access[key]", &["access%5bkey%5D=KEY"]),
+        ("caf\u{e9}", &["caf%c3%a9=KEY"]),
+        ("", &["=KEY"]),
+        ("%", &["%25=KEY"]),
+        ("100%", &["100%25=KEY", "%31%30%30%25=KEY"]),
+        ("a b%", &["a%20b%25=KEY", "a+b%25=KEY"]),
+        ("a+b", &["a%2Bb=KEY", "a+b=KEY"]),
+    ] {
+        let request = query_key(name, "KEY");
+        for query in queries {
+            stays_at_its_origin(&request, query);
+        }
+    }
+}
+
+#[test]
+fn a_location_that_spells_a_query_key_outside_the_uri_grammar_is_not_followed() {
+    // A server reads each of these as the key, so none may go to another origin. The step
+    // derives no request from a target that RFC 3986 does not allow, whatever its origin.
+    for (name, key, query) in [
+        ("%", "KEY", "%=KEY"),
+        ("100%", "KEY", "100%=KEY"),
+        ("%GG", "KEY", "%GG=KEY"),
+        ("a b%", "KEY", "a%20b%=KEY"),
+        ("a b%", "KEY", "a+b%=KEY"),
+        ("access[key]", "KEY", "access[key]=KEY"),
+        ("k", "50%", "k=50%"),
+        ("k", "a b%2", "k=a+b%2"),
+    ] {
+        let request = query_key(name, key);
+        for origin in ["https://other.example", ORIGIN] {
+            match follow(&request, 307, &format!("{origin}/?{query}")) {
+                Err(error) => {
+                    redirect_refusal(&error, Code::InvalidDestination, RedirectRefusal::Location);
+                }
+                Ok(derived) => panic!("followed to {:?}", derived.map(|r| r.target().to_owned())),
+            }
+        }
+    }
+}
+
+#[test]
+fn a_redirect_recognizes_a_query_key_by_every_spelling_of_its_value() {
+    for (key, queries) in [
+        ("50%", &["k=50%25", "%6b=%350%25"][..]),
+        ("a b%2", &["k=a%20b%252", "k=a+b%252"]),
+        ("a+b/=", &["k=a%2bb%2F%3D", "k=a+b/="]),
+        ("a b+c", &["k=a%20b%2Bc", "k=a+b%2Bc", "k=a%20b+c"]),
+    ] {
+        let request = query_key("k", key);
+        for query in queries {
+            stays_at_its_origin(&request, query);
+        }
+    }
+}
+
+#[test]
+fn a_redirect_recognizes_a_query_key_beside_a_literal_plus_sign() {
+    // A server that reads the literal `+` as itself writes it as `%2B` in a form's query.
+    let request = keyed_path("/?x=pre+{k}")
+        .request()
+        .security(0)
+        .credential("login", Credential::api_key("a b", origins()))
+        .prepare()
+        .unwrap();
+    assert_eq!(request.target(), format!("{ORIGIN}/?x=pre+a%20b"));
+    for query in ["x=pre+a%20b", "x=pre%2Ba%20b", "x=pre%2Ba+b", "x=pre%20a+b"] {
+        let derived = next(&request, 307, &format!("/next?{query}"));
+        assert_eq!(derived.credential_schemes(), ["login"], "{query}");
+        let Err(error) = follow(&request, 307, &format!("https://other.example/?{query}")) else {
+            panic!("the key follows to another origin in {query}");
+        };
+        credential_refusal(&error, "login");
+    }
+}
+
 #[test]
 fn a_header_parameter_marked_sensitive_is_removed_on_another_origin() {
     let document = parse(Limits::default());

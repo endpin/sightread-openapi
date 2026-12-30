@@ -111,7 +111,7 @@ pub(crate) fn empty_fixed_names(query: &str) -> std::collections::HashSet<String
 }
 fn decoded_name(pair: &str) -> String {
     let name = pair.split_once('=').map_or(pair, |(n, _)| n);
-    uri::percent_decode(&name.replace('+', " ")).unwrap_or_else(|_| name.into())
+    uri::form_decode(name)
 }
 
 type Pairs = Vec<(String, String)>;

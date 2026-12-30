@@ -293,6 +293,30 @@ pub(crate) fn percent_decode_bytes(value: &str) -> Result<Vec<u8>, Diagnostic> {
     }
     Ok(out)
 }
+/// Decode a query component as a server reads it: a `%` that starts no escape stands for
+/// itself (URL Standard, percent-decode), and `+` for `plus`, a space in a form's query.
+pub(crate) fn query_bytes(value: &str, plus: u8) -> Vec<u8> {
+    let bytes = value.as_bytes();
+    let hex = |i: usize| bytes.get(i).and_then(|b| (*b as char).to_digit(16));
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match (bytes[i], hex(i + 1), hex(i + 2)) {
+            (b'%', Some(h), Some(l)) => {
+                out.push((h * 16 + l) as u8);
+                i += 2;
+            }
+            (b'+', ..) => out.push(plus),
+            (b, ..) => out.push(b),
+        }
+        i += 1;
+    }
+    out
+}
+/// A query component's text by the URL Standard's form parser.
+pub(crate) fn form_decode(value: &str) -> String {
+    String::from_utf8_lossy(&query_bytes(value, b' ')).into_owned()
+}
 pub(crate) fn encode(value: &str) -> String {
     const HEX: &[u8] = b"0123456789ABCDEF";
     let mut out = String::new();

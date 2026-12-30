@@ -685,40 +685,6 @@ fn cookie_content_is_its_representation_unchanged() {
 }
 
 #[test]
-fn a_query_key_name_must_be_a_token() {
-    // The input can make a pair with this name. The API key name contains spaces.
-    for version in VERSIONS {
-        for (parameter, value) in [
-            (json!({"content":{"text/plain":{}}}), r#""x""#),
-            (json!({"schema":{}}), r#""x""#),
-            (
-                json!({"schema":{},"style":"form","explode":true}),
-                r#"{"a b*~":"x"}"#,
-            ),
-        ] {
-            let name = if value.starts_with('{') { "p" } else { "a b*~" };
-            let mut parameter = parameter;
-            parameter["name"] = json!(name);
-            parameter["in"] = json!("query");
-            let source = json!({"openapi":version,"servers":[{"url":"https://api.example"}],
-                "components":{"securitySchemes":{"Key":{"type":"apiKey","in":"query","name":"a b*~"}}},
-                "security":[{"Key":[]}],
-                "paths":{"/send":{"get":{"operationId":"send","parameters":[parameter]}}}});
-            let document = Document::parse(source.to_string(), None, Limits::default()).unwrap();
-            let error = document
-                .operation_id("send")
-                .unwrap()
-                .request()
-                .parameter_exact(ParameterLocation::Query, name, &exact(value))
-                .credential("Key", key())
-                .prepare()
-                .unwrap_err();
-            assert_eq!(error.code(), Code::InvalidQuery, "{version} {value}");
-        }
-    }
-}
-
-#[test]
 fn a_content_query_name_is_form_urlencoded_with_its_value() {
     // A content query parameter is one form-urlencoded pair: RFC 1866 §8.2.1
     // escapes the name and the value alike (OAS 3.1.2 Appendix E.4). A style
