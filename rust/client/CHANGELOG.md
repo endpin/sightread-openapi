@@ -1,5 +1,41 @@
 # Unreleased (0.0.0)
 
+- **Changed request**: under `allowReserved`, an OpenAPI 3.2 path passes `=` in a value of a
+  `matrix` parameter and of an exploded `label` object, as it did under `simple`. `a=b` went out as
+  `;p=a%3Db` and now goes out as `;p=a=b`. OpenAPI defines the field by the reserved expansion of
+  RFC 6570, which passes `=` whatever the style. Names are still encoded, so the first `=` ends a
+  name.
+
+- **Changed request**: under OpenAPI 3.2, `Operation::accept` with `text/event-stream` matches a
+  declared `text/event-stream; charset=utf-8`. It gave `InvalidMedia`, because an event stream key
+  matched only when the choice named all its parameters. Now only a parameter that both name must be
+  equal, as for every other response type. `Accept` gets the type as given. Where keys with different
+  parameters are equally close to the choice, each must resolve. `AmbiguousSelection` is left for the
+  same type written twice.
+
+- **Changed request**: a declared response type with a `q` parameter, such as
+  `application/json; q=0.5`, matches the type given to `Operation::accept`. It gave `InvalidMedia`.
+  The declared type itself is left out of `Accept`, which would read `q` as a weight (RFC 9110
+  §12.5.1), as OpenAPI 3.x already did. In Swagger 2.0 one such entry in `produces` made `accept`
+  refuse the whole operation.
+
+- **Changed request**: send the elected query API key beside an exploded `form` object in the field of
+  its name that does not write that name. In an OpenAPI 3.2 whole query form, `{"other":"1"}` in the
+  member `token` went out as `?other=1`, without the key `token` and without an error, and its pair
+  counted as the key's in `credential_schemes` and at a redirect. Now it gives `?other=1&token=…`. For
+  a query parameter only an object with a member such as `token[x]` had this effect. An object that
+  has a member `token` supplies the key as before.
+
+- **Changed request**: a string for a part or form field whose type is neither JSON nor `text/*` but
+  has a `charset`, such as `application/xml; charset=utf-8` in the OpenAPI examples, is its text. It
+  was taken as Base64: `QUJD` went out as the bytes `ABC` with `filename="blob"`, and `<a/>` was
+  refused. Now both go out as they are. Such a part has no `filename="blob"`, also where the string
+  has a content coding. A number or boolean is its text there too, and in multipart
+  `charset=us-ascii` is accepted for US-ASCII text, as under `text/*`. `Part::bytes` sends bytes under
+  these types as before, and a string under a type without a `charset`, such as `application/xml`, is
+  still Base64. A list of types for a URL-encoded field needs a choice where one entry is such text
+  and another is Base64. `application/json, text/json` no longer needs one.
+
 - Send an API key in the query under any name that a query parameter can have, encoded in the same
   way: `access key` as `access%20key=…`, `%` as `%25=…` and an empty name as `?=…`. OpenAPI calls it
   the name of the "query or cookie parameter to be used" and does not limit it. Only a token was
@@ -41,6 +77,27 @@
   text. It went out as JSON, and with `"items":{}` as the bytes of its Base64. This holds for an array
   given to a field, for the parts of a body and for parts nested in a part. Lists are now sent that
   were refused because of such item schemas, or for a `prefixItems` beside such a keyword.
+
+- **Changed request**, in OpenAPI 3.2: three more shapes of `anyOf` and `oneOf` are read as such a
+  keyword's rule says.
+  - Where one entry that admits an array has no `items`, the keyword gives the items no schema.
+    Under `{"anyOf":[{"type":"array"},{"type":"array","items":{"type":"object"}}]}` the item `"a"`
+    goes out as text. It went out as JSON.
+  - Item schemas that such a keyword gives are the entries of an `anyOf` in turn. Under
+    `{"anyOf":[{"type":"array","items":{"contentEncoding":"base64"}},{"type":"null"}]}` they give no
+    type, so an item has no content coding. A part without a declared media type is
+    `application/octet-stream` with the bytes that the Base64 stands for. It went out as encoded text.
+  - The `contentEncoding` of an entry that holds `false` counts as that of any other entry, as in
+    `{"anyOf":[{"type":"string"},{"contentEncoding":"base64","allOf":[false]}]}`. A string goes out as
+    encoded text. It went out as it is.
+
+  An empty array has no item, so `[]` is no longer refused for item schemas that such a keyword gives.
+
+- Accept a `content` key of OpenAPI 3.2 whose parameter value is a media type without quotes, as in
+  `multipart/related; type=text/html` of OAS 3.2.1 §4.15.4.7. A caller can name the media type in the
+  same way. `Content-Type` has the quotes that RFC 9110 §5.6.6 asks for, and is otherwise as written.
+  Such a key was refused, as it still is in every other edition. `MediaType::parse_key` reads such a
+  key, and `MediaType::with_quotes` adds the quotes.
 
 - Send a string of OpenAPI 3.0 with `format: byte` whatever types its `anyOf` and `oneOf` name, as in
   `{"type":"string","format":"byte","anyOf":[{"type":"integer"}]}`. OpenAPI 3.0 reads neither for the

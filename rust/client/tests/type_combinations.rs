@@ -1,10 +1,15 @@
 //! The types that `anyOf` and `oneOf` leave a form value: every combination of their entries
 //! that some value satisfies counts, and only a schema without one is refused.
-use dynamic_openapi_client::{Diagnostic, Document, Limits, diagnostics::*, exact::Value, form::*};
+use dynamic_openapi_client::{
+    Cancellation, Diagnostic, Document, Limits, diagnostics::*, exact::Value, form::*, graph::*,
+    transport::*,
+};
 use serde_json::{Value as Json, json};
 
 const EDITIONS: [&str; 3] = ["3.0.4", "3.1.2", "3.2.1"];
 const COMBINERS: [&str; 2] = ["anyOf", "oneOf"];
+/// A dialect that this client does not know.
+const DRAFT_7: &str = "http://json-schema.org/draft-07/schema#";
 
 fn exact(value: &Json) -> Value {
     Value::from_serializable(value, Limits::default()).unwrap()
@@ -48,6 +53,24 @@ fn within(
     schema: &Json,
     value: &Json,
 ) -> Result<(String, String, String), Diagnostic> {
+    let request = prepared(limits, edition, place, encoding, schema, value)?;
+    let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
+    let mut headers = request.headers().iter();
+    let media = headers.find(|h| h.name().eq_ignore_ascii_case("content-type"));
+    Ok((
+        request.target().to_owned(),
+        media.map_or_else(String::new, |h| text(h.value())),
+        request.body().map_or_else(String::new, |b| text(b)),
+    ))
+}
+fn prepared(
+    limits: Limits,
+    edition: &str,
+    place: Place,
+    encoding: &Json,
+    schema: &Json,
+    value: &Json,
+) -> Result<PreparedRequest, Diagnostic> {
     let object = |schema: &Json| json!({"schema":{"type":"object","properties":{"v":schema}},"encoding":{"v":encoding}});
     let mut operation = json!({"operationId":"send"});
     let mut content = |media: &str, declared: Json| {
@@ -74,27 +97,22 @@ fn within(
         }
     }
     let spec = json!({"openapi":edition,"servers":[{"url":"https://api.example"}],
-        "components":{"schemas":{"Choice":{"anyOf":[{"type":"string"},{"type":"integer"}]}}},
+        "components":{"schemas":{
+            "Choice":{"anyOf":[{"type":"string"},{"type":"integer"}]},
+            "Loop":{"anyOf":[false,{"$ref":"#/components/schemas/Loop"}]},
+            "Old":{"$schema":DRAFT_7,"anyOf":[{"type":"string"}]}}},
         "paths":{"/":{"post":operation}}});
     let document = Document::parse(spec.to_string(), None, limits).unwrap();
     let request = document.operation_id("send").unwrap().request();
     let field = |value: &Json| FormField::exact("v", exact(value)).named_properties();
-    let request = match place {
+    match place {
         Place::Named(_) | Place::Body(_) => request.form_fields([field(value)]),
         Place::Items(_) => request.form_fields([field(&json!([value]))]),
         Place::Query => request.querystring_fields("q", [field(value)]),
         Place::Position => request.multipart([Part::value(exact(value))]),
         Place::Nested => request.multipart([Part::value(exact(&json!([value])))]),
     }
-    .prepare()?;
-    let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
-    let mut headers = request.headers().iter();
-    let media = headers.find(|h| h.name().eq_ignore_ascii_case("content-type"));
-    Ok((
-        request.target().to_owned(),
-        media.map_or_else(String::new, |h| text(h.value())),
-        request.body().map_or_else(String::new, |b| text(b)),
-    ))
+    .prepare()
 }
 fn send(
     edition: &str,
@@ -884,6 +902,7 @@ fn lists(edition: &str, schema: &Json, value: &Json) -> Vec<Result<String, Code>
         (nested, json!([value])),
     ] {
         let spec = json!({"openapi":edition,"servers":[{"url":"https://api.example"}],
+            "components":{"schemas":{"Old":{"$schema":DRAFT_7,"anyOf":[{"type":"string"}]}}},
             "paths":{"/":{"post":{"operationId":"send","requestBody":{"content":{mixed:declared}}}}}});
         let document = Document::parse(spec.to_string(), None, Limits::default()).unwrap();
         let parts = parts.as_array().unwrap().iter();
@@ -973,5 +992,421 @@ fn an_ambiguous_keyword_declares_no_items() {
             lists("3.1.2", &schema, &value),
             lists("3.1.2", &objects, &value)
         );
+    }
+}
+
+/// The items of an array are described by every entry that admits one, or by none.
+#[test]
+fn an_array_entry_without_items_leaves_the_keyword_none() {
+    let objects = json!({"type":"array","items":{"type":"object"}});
+    let bare = json!({"type":"array"});
+    let values = [json!(["a"]), json!([1, "YWI="]), json!([{"m":1}])];
+    for combiner in COMBINERS {
+        for list in [
+            objects.clone(),
+            json!({"type":"array","items":{"type":"string","contentEncoding":"base64"}}),
+            json!({"type":"array","prefixItems":[{"type":"object"}]}),
+            json!({"type":["array","string"],combiner:[objects, {"type":"string"}]}),
+        ] {
+            for other in [
+                bare.clone(),
+                json!({"type":["array","null"]}),
+                json!({"allOf":[bare],"maxItems":3}),
+                json!({combiner:[bare, objects]}),
+            ] {
+                for schema in [
+                    json!({combiner:[list, other]}),
+                    json!({combiner:[other, list]}),
+                ] {
+                    for value in &values {
+                        let sent = lists("3.2.1", &schema, value);
+                        assert_eq!(sent, lists("3.2.1", &bare, value), "{schema} {value}");
+                    }
+                }
+            }
+        }
+        let schema = json!({combiner:[bare, objects]});
+        let sent = lists("3.2.1", &schema, &json!(["a"]));
+        let body = sent[0].as_ref().unwrap();
+        assert!(body.contains("text/plain\r\n\r\na\r\n"), "{body}");
+        assert!(sent[1].as_ref().unwrap().ends_with("v=a"), "{sent:?}");
+        // Items outside the keyword count, and an entry that admits no array takes none away.
+        let mut beside = objects.clone();
+        beside[combiner] = json!([bare, {"type":"array","items":{"type":"integer"}}]);
+        for schema in [beside, json!({combiner:[objects, {"type":"string"}]})] {
+            for value in &values {
+                let expected = lists("3.2.1", &objects, value);
+                assert_eq!(lists("3.2.1", &schema, value), expected, "{schema} {value}");
+            }
+        }
+        // OpenAPI 3.1 has no such rule.
+        let value = json!(["a"]);
+        assert_eq!(
+            lists("3.1.2", &schema, &value),
+            lists("3.1.2", &objects, &value)
+        );
+    }
+}
+
+/// The item schemas that a keyword gives are the entries of an `anyOf` in turn, so one without a
+/// type is ambiguous: the item has a schema, which says nothing.
+#[test]
+fn item_schemas_of_a_keyword_without_a_type_say_nothing() {
+    let form = Place::Named("multipart/form-data");
+    let coding = json!({"contentEncoding":"base64"});
+    let any = json!({"type":"array","items":{}});
+    let list = |items: &Json| json!({"type":"array","items":items});
+    let values = [json!(["YWI="]), json!(["a"]), json!([1]), json!([{"m":1}])];
+    let same = |schema: &Json, plain: &Json| {
+        for value in &values {
+            let sent = lists("3.2.1", schema, value);
+            assert_eq!(sent, lists("3.2.1", plain, value), "{schema} {value}");
+        }
+    };
+    for combiner in COMBINERS {
+        let given = |items: &Json| json!({combiner:[list(items), {"type":"null"}]});
+        same(&given(&coding), &any);
+        same(&json!({combiner:[given(&coding), {"type":"string"}]}), &any);
+        let body = send("3.2.1", form, &json!({}), &given(&coding), &values[0]);
+        let body = body.unwrap().2;
+        let octets = "Content-Type: application/octet-stream\r\n\r\nab\r\n";
+        assert!(body.contains(octets), "{body}");
+        // A type makes them say what they hold, and one outside the keyword is no part of it.
+        let coded = json!({"type":"string","contentEncoding":"base64"});
+        same(&given(&coded), &list(&coded));
+        let split = json!({"allOf":[{"type":"string"}, coding]});
+        same(&given(&split), &list(&coded));
+        let string = json!({"type":"string"});
+        let mut beside = list(&string);
+        beside[combiner] = json!([list(&coding), {"type":"null"}]);
+        same(&beside, &list(&string));
+        let mut beside = list(&coding);
+        beside[combiner] = json!([list(&string), {"type":"null"}]);
+        same(&beside, &list(&coded));
+        // Nor do they describe the items of an item.
+        let mixed = json!({"contentType":"multipart/mixed","itemEncoding":{}});
+        let sent = |items: &Json| {
+            let schema = given(&json!({"items":items}));
+            let sent = send("3.2.1", form, &mixed, &schema, &json!([["a"]]));
+            sent.unwrap().2
+        };
+        assert!(sent(&json!({"type":"object"})).contains("text/plain\r\n\r\na\r\n"));
+    }
+}
+
+/// A list that also counts outside the keyword keeps what its items say.
+#[test]
+fn a_list_inside_and_outside_a_keyword_keeps_its_items() {
+    let list = json!({"$ref":"#/components/schemas/List"});
+    let nothing = json!({"type":"null"});
+    for (schema, coded) in [
+        (json!({"allOf":[list],"anyOf":[list, nothing]}), true),
+        (json!({"anyOf":[list, nothing]}), false),
+    ] {
+        let spec = json!({"openapi":"3.2.1","servers":[{"url":"https://api.example"}],
+            "components":{"schemas":{"List":{"type":"array","items":{"contentEncoding":"base64"}}}},
+            "paths":{"/":{"post":{"operationId":"send","requestBody":{"content":{
+                "multipart/form-data":{"schema":{"properties":{"v":schema}}}}}}}}});
+        let document = Document::parse(spec.to_string(), None, Limits::default()).unwrap();
+        let field = FormField::exact("v", exact(&json!(["YWI="]))).named_properties();
+        let request = document.operation_id("send").unwrap().request();
+        let request = request.form_fields([field]).prepare().unwrap();
+        let body = String::from_utf8(request.body().unwrap().to_vec()).unwrap();
+        let transfer = "Content-Transfer-Encoding: base64\r\n\r\nYWI=\r\n";
+        assert_eq!(body.contains(transfer), coded, "{body}");
+    }
+}
+
+/// Every entry of a keyword whose entries all give a type declares its coding, whatever values it
+/// admits. Items come only from those that admit an array.
+#[test]
+fn an_entry_without_a_value_declares_a_coding_but_no_items() {
+    let plain = json!({"contentType":"text/plain"});
+    let string = json!({"type":"string"});
+    let coded = json!({"type":"string","contentEncoding":"base64"});
+    every(|edition, place, combiner| {
+        if !edition.starts_with("3.2") {
+            return;
+        }
+        let sent = |schema: &Json| {
+            let sent = send(edition, place, &plain, schema, &json!("YWI="));
+            sent.unwrap_or_else(|error| panic!("{place:?} {schema}: {error:?}"))
+        };
+        for entry in [
+            json!({"type":"integer","contentEncoding":"base64"}),
+            json!({"type":"integer","contentEncoding":"base64",combiner:[string]}),
+            json!({"type":"integer","allOf":[coded]}),
+            json!({"contentEncoding":"base64","allOf":[string, {"type":"null"}]}),
+            json!({"contentEncoding":"base64","allOf":[false]}),
+            json!({"contentEncoding":"base64",combiner:[false]}),
+        ] {
+            for schema in [
+                json!({combiner:[string, entry]}),
+                json!({combiner:[entry, string]}),
+            ] {
+                assert_eq!(sent(&schema), sent(&coded), "{place:?} {schema}");
+                assert_eq!(described(&schema).1.as_deref(), Some("base64"), "{schema}");
+            }
+        }
+    });
+    for combiner in COMBINERS {
+        let strings = json!({"type":"array","items":string});
+        let none = json!({"type":"array","items":{"type":"object"},combiner:[string]});
+        for schema in [
+            json!({combiner:[strings, none]}),
+            json!({combiner:[none, strings]}),
+        ] {
+            let value = json!(["a"]);
+            let expected = lists("3.2.1", &strings, &value);
+            assert_eq!(lists("3.2.1", &schema, &value), expected, "{schema}");
+        }
+    }
+}
+
+/// The schemas of the items are a stranger's too, and the first reading of them is here.
+#[test]
+fn an_item_schema_that_cannot_be_read_is_refused() {
+    let form = Place::Named("multipart/form-data");
+    for combiner in COMBINERS {
+        for (items, code) in [
+            (
+                json!({"$ref":"#/components/schemas/Old"}),
+                Code::UnsupportedSchema,
+            ),
+            (
+                json!({"$schema":DRAFT_7,combiner:[{"type":"string"}]}),
+                Code::InvalidDeclaration,
+            ),
+            (
+                json!({"allOf":[{"$schema":DRAFT_7,combiner:[{"type":"string"}]}]}),
+                Code::InvalidDeclaration,
+            ),
+        ] {
+            let list = json!({"type":"array","items":items});
+            for schema in [
+                json!({combiner:[list, {"type":"null"}]}),
+                json!({combiner:[{combiner:[list]}, {"type":"string"}]}),
+            ] {
+                let error = send("3.2.1", form, &json!({}), &schema, &json!(["a"])).unwrap_err();
+                assert_eq!(error.code(), code, "{schema}");
+            }
+        }
+        let known = json!({"type":"array","items":{"$ref":"#/components/schemas/Choice"}});
+        let schema = json!({combiner:[known, {"type":"null"}]});
+        let sent = send("3.2.1", form, &json!({}), &schema, &json!(["a"])).unwrap();
+        assert!(sent.2.contains("text/plain\r\n\r\na\r\n"), "{sent:?}");
+    }
+}
+
+/// The schemas that a value and its items refer to are read as elsewhere: a `$dynamicRef` without a
+/// dynamic anchor is a `$ref`, and in OpenAPI 3.0 nothing beside a `$ref` counts.
+#[test]
+fn an_entry_can_refer_to_its_list() {
+    let api = |entry: Json| {
+        json!({"openapi":"3.2.1","servers":[{"url":"https://api.example"}],
+            "components":{"schemas":{"List":{"type":"array","items":{"type":"object"}}}},
+            "paths":{"/":{"post":{"operationId":"send","requestBody":{"content":{
+                "multipart/form-data":{"schema":{"properties":{"v":{
+                    "anyOf":[entry, {"type":"null"}]}}}}}}}}}})
+    };
+    let old = json!({"openapi":"3.0.4","info":{"title":"Old","version":"1"},"paths":{},
+        "components":{"schemas":{
+            "Texts":{"type":"array","items":{"type":"string"}},
+            "List":{"$ref":"#/components/schemas/Texts","items":{"type":"object"}}}}});
+    for (entry, sent) in [
+        (
+            json!({"$dynamicRef":"#/components/schemas/List"}),
+            "application/json\r\n\r\n\"a\"\r\n",
+        ),
+        (
+            json!({"$ref":"https://api.example/old.json#/components/schemas/List"}),
+            "text/plain\r\n\r\na\r\n",
+        ),
+    ] {
+        let mut builder = DocumentBuilder::new(Limits::default(), GraphLimits::default());
+        let mut add = |name: &str, api: &Json| {
+            let address = format!("https://api.example/{name}.json");
+            let bytes = api.to_string().into_bytes();
+            builder
+                .add(ResourceInput::at(&address, bytes).unwrap())
+                .unwrap()
+        };
+        let entry_document = add("new", &api(entry.clone()));
+        add("old", &old);
+        let document = builder.build(entry_document).unwrap();
+        let field = FormField::exact("v", exact(&json!(["a"]))).named_properties();
+        let request = document.operation_id("send").unwrap().request();
+        let request = request.form_fields([field]).prepare().unwrap();
+        let body = String::from_utf8(request.body().unwrap().to_vec()).unwrap();
+        assert!(body.contains(sent), "{entry}: {body}");
+    }
+}
+
+/// The bodies that a server gets for `value`, and the refusal that keeps one from it.
+fn received(schema: &Json, value: &Json) -> (Vec<String>, Option<Code>) {
+    let form = Place::Named("multipart/form-data");
+    let bodies = std::cell::RefCell::new(Vec::new());
+    let request = prepared(Limits::default(), "3.2.1", form, &json!({}), schema, value);
+    let refused = match request {
+        Err(error) => Some(error.code()),
+        Ok(request) => {
+            let host = HostCapabilities::programmable();
+            let call = request.invoke(Cancellation::default(), &host, |request, _| {
+                let body = request.body().unwrap().to_vec();
+                bodies.borrow_mut().push(String::from_utf8(body).unwrap());
+                std::future::ready(TransportResult {
+                    response: None,
+                    upload: UploadState::Complete,
+                    error_detail: None,
+                })
+            });
+            let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+            let done = std::pin::pin!(call).poll(&mut context);
+            assert!(done.is_ready());
+            None
+        }
+    };
+    (bodies.into_inner(), refused)
+}
+
+/// What an inner keyword cannot answer the outer one cannot either.
+#[test]
+fn a_refusal_inside_a_nested_keyword_sends_nothing() {
+    let objects = json!({"type":"array","items":{"type":"object"}});
+    let strings = json!({"type":"array","items":{"type":"string"}});
+    let placed = json!({"type":"array","prefixItems":[{"type":"object"}]});
+    let (string, nothing) = (json!({"type":"string"}), json!({"type":"null"}));
+    let value = json!(["a"]);
+    for outer in COMBINERS {
+        for inner in COMBINERS {
+            for (entries, code) in [
+                (json!([placed, nothing]), Code::UnsupportedMedia),
+                (json!([objects, strings]), Code::UnsupportedSchema),
+            ] {
+                let nested = json!({inner:entries});
+                for schema in [
+                    json!({outer:[nested, string]}),
+                    json!({outer:[string, nested]}),
+                    json!({outer:[{outer:[nested]}, nothing]}),
+                    json!({outer:[nested, objects]}),
+                ] {
+                    assert_eq!(received(&schema, &value), (vec![], Some(code)), "{schema}");
+                }
+            }
+            let schema = json!({outer:[{inner:[objects, nothing]}, string]});
+            let (bodies, refused) = received(&schema, &value);
+            assert_eq!((bodies.len(), refused), (1, None), "{schema}");
+            let json = "application/json\r\n\r\n\"a\"\r\n";
+            assert!(bodies[0].contains(json), "{bodies:?}");
+        }
+    }
+}
+
+/// The multipart body of the field `v` with `value`, beside a field that has a part.
+fn beside(schema: &Json, value: &Json) -> Result<String, Code> {
+    let spec = json!({"openapi":"3.2.1","servers":[{"url":"https://api.example"}],
+        "components":{"schemas":{"Old":{"$schema":DRAFT_7,"anyOf":[{"type":"string"}]}}},
+        "paths":{"/":{"post":{"operationId":"send","requestBody":{"content":{
+            "multipart/form-data":{"schema":{"properties":{"v":schema}}}}}}}}});
+    let document = Document::parse(spec.to_string(), None, Limits::default()).unwrap();
+    let list = FormField::exact("v", exact(value)).named_properties();
+    let other = FormField::exact("w", exact(&json!("b"))).named_properties();
+    let request = document.operation_id("send").unwrap().request();
+    let request = request.form_fields([list, other]).prepare();
+    let request = request.map_err(|e| e.code())?;
+    Ok(String::from_utf8(request.body().unwrap().to_vec()).unwrap())
+}
+
+/// An empty list has no item, so what describes one refuses nothing.
+#[test]
+fn an_empty_list_needs_no_item_schema() {
+    let list = |items: Json| json!({"type":"array","items":items});
+    let bare = json!({"type":"array"});
+    let nothing = json!({"type":"null"});
+    for combiner in COMBINERS {
+        for entries in [
+            json!([
+                list(json!({"$ref":"https://other.example/x.json"})),
+                nothing
+            ]),
+            json!([list(json!({"$ref":"#/components/schemas/Old"})), nothing]),
+            json!([
+                list(json!({"type":"object"})),
+                list(json!({"type":"string"}))
+            ]),
+            json!([{"type":"array","prefixItems":[{"type":"object"}]}, nothing]),
+        ] {
+            let schema = json!({combiner:entries});
+            let expected = lists("3.2.1", &bare, &json!([]));
+            // It gives a form no pair. A multipart body without a part does not exist (RFC 2046
+            // section 5.1.1), so there another field has to give one.
+            for (at, sent) in expected.iter().enumerate() {
+                match at {
+                    1 => assert_eq!(sent.as_deref(), Ok("https://api.example/")),
+                    3 => assert_eq!(sent.as_deref(), Ok("https://api.example/?")),
+                    _ => assert_eq!(*sent, Err(Code::UnsupportedValue), "{at}"),
+                }
+            }
+            assert_eq!(lists("3.2.1", &schema, &json!([])), expected, "{schema}");
+            let expected = beside(&bare, &json!([])).unwrap();
+            assert!(expected.contains("name=\"w\""), "{expected}");
+            assert!(!expected.contains("name=\"v\""), "{expected}");
+            assert_eq!(beside(&schema, &json!([])), Ok(expected), "{schema}");
+            assert!(beside(&schema, &json!(["a"])).is_err(), "{schema}");
+        }
+        // One that no value satisfies is still refused.
+        let schema = json!({"type":"array",combiner:[false]});
+        let sent = lists("3.2.1", &schema, &json!([]));
+        for sent in [&sent[1], &sent[3], &beside(&schema, &json!([]))] {
+            assert_eq!(*sent, Err(Code::UnsupportedSchema));
+        }
+    }
+}
+
+/// What counts for nothing is still a fault where it is malformed.
+#[test]
+fn a_malformed_coding_or_list_refuses_also_in_an_ambiguous_keyword() {
+    let form = Place::Named("multipart/form-data");
+    let open = json!({"maxLength":9});
+    for (entry, value) in [
+        (json!({"type":"string","contentEncoding":5}), json!("a")),
+        (json!({"type":"array","items":5}), json!(["a"])),
+    ] {
+        let schema = json!({"anyOf":[entry, open]});
+        let error = send("3.2.1", form, &json!({}), &schema, &value).unwrap_err();
+        assert_eq!(error.code(), Code::InvalidDeclaration, "{schema}");
+    }
+}
+
+/// Items by position are read outside `anyOf` and `oneOf` only, and not beside items that one gives.
+#[test]
+fn items_by_position_in_a_keyword_are_refused() {
+    let place = Place::Named("multipart/form-data");
+    let placed = json!({"type":"array","prefixItems":[{"type":"object"}]});
+    let nothing = json!({"type":"null"});
+    for combiner in COMBINERS {
+        let mut beside = placed.clone();
+        beside[combiner] = json!([{"type":"array","items":{"type":"string"}}, nothing]);
+        for schema in [json!({combiner:[placed, nothing]}), beside] {
+            let error = send("3.2.1", place, &json!({}), &schema, &json!(["a"])).unwrap_err();
+            assert_eq!(error.code(), Code::UnsupportedMedia, "{schema}");
+        }
+    }
+}
+
+/// A style reads no types, yet no value is sent where a schema prohibits every one.
+#[test]
+fn a_style_does_not_send_what_is_prohibited() {
+    let place = Place::Named("multipart/form-data");
+    let style = json!({"style":"form"});
+    for schema in [
+        json!({"anyOf":[false]}),
+        json!({"allOf":[false]}),
+        json!({"$ref":"#/components/schemas/Loop"}),
+    ] {
+        for value in [json!("a"), json!(["a"])] {
+            let error = send("3.2.1", place, &style, &schema, &value).unwrap_err();
+            assert_eq!(error.code(), Code::UnsupportedSchema, "{schema} {value}");
+        }
     }
 }

@@ -23,6 +23,76 @@ fn caller_supplies_type_for_single_malformed_key() {
     assert_eq!(req.body().unwrap().as_ref(), b"1");
 }
 
+/// Only OAS 3.2.1 writes a key such as `multipart/related; type=text/html` (§4.15.4.7). In an
+/// earlier edition it is malformed, so that a caller can supply the type for a single one. A caller
+/// can write it so too, and what goes out has the quotes that RFC 9110 §5.6.6 asks for.
+#[test]
+fn a_key_with_an_unquoted_media_type_is_read_in_32_alone() {
+    let (bare, quoted) = (
+        "application/json; type=text/html",
+        r#"application/json; type="text/html""#,
+    );
+    for (version, reads) in [("3.0.4", false), ("3.1.2", false), ("3.2.1", true)] {
+        let send = |keys: &[&str], media: Option<&str>| {
+            let content: serde_json::Map<_, _> = keys
+                .iter()
+                .map(|key| ((*key).to_owned(), json!({})))
+                .collect();
+            let api = json!({
+                "openapi": version, "info": {"title": "Items", "version": "1"},
+                "servers": [{"url": "https://api.example"}],
+                "paths": {"/": {"post": {
+                    "requestBody": {"content": content},
+                    "responses": {"200": {"description": "ok", "content": {bare: {}}}}
+                }}}
+            });
+            let op = negotiation_operation(&api, Limits::default());
+            let ignored = op.describe().unwrap().responses[0].ignored_media.len();
+            assert_eq!(ignored, usize::from(!reads), "{version}");
+            let request = op.request().json(&1);
+            let request = match media {
+                Some(media) => request.media(media),
+                None => request,
+            };
+            let request = request.prepare().ok()?;
+            let mut headers = request.headers().iter();
+            let sent = headers.find(|h| h.name() == "Content-Type").unwrap();
+            Some(String::from_utf8(sent.value().to_vec()).unwrap())
+        };
+        assert_eq!(
+            send(&[bare], None).as_deref(),
+            reads.then_some(quoted),
+            "{version}"
+        );
+        // A space around the key is no part of it.
+        let spaced = format!(" {bare}\t");
+        assert_eq!(
+            send(&[&spaced], None).as_deref(),
+            reads.then_some(quoted),
+            "{version}"
+        );
+        for keys in [&[bare][..], &[quoted], &["application/json"]] {
+            let sent = send(keys, Some(bare));
+            assert_eq!(
+                sent.as_deref(),
+                reads.then_some(quoted),
+                "{version} {keys:?}"
+            );
+        }
+        // The chosen type is sent as the caller writes it.
+        assert_eq!(
+            send(&[bare], Some(quoted)).as_deref(),
+            Some(quoted),
+            "{version}"
+        );
+        let other = send(&[bare], Some("application/json"));
+        assert_eq!(other.is_some(), !reads, "{version}");
+        // The two spellings are one key, which 3.2 cannot hold twice.
+        let both = send(&[bare, quoted], None);
+        assert_eq!(both.as_deref(), (!reads).then_some(quoted), "{version}");
+    }
+}
+
 #[test]
 fn sole_wildcard_elects_json() {
     let op = operation("/", json!({"requestBody":{"content":{"application/*":{}}}}));

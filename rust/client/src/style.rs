@@ -30,7 +30,6 @@ impl Config {
             Style::Matrix if collection && !self.explode => Protection::MatrixComma,
             Style::Matrix => Protection::Matrix,
             Style::SpaceDelimited | Style::PipeDelimited => Protection::None,
-            Style::Label if self.explode && value.kind() == ValueKind::Object => Protection::Equals,
             _ if collection && (self.style == Style::Simple || !self.explode) => Protection::Comma,
             _ => Protection::None,
         }
@@ -345,11 +344,12 @@ pub(crate) fn walk_content(
     emit(Event::Atom(atom))?;
     emit(Event::End)
 }
+/// The characters of a value that `allowReserved` leaves encoded, since the style writes them as
+/// delimiters. `=` is none: names are encoded, so the first `=` after a name ends it.
 #[derive(Clone, Copy)]
 pub(crate) enum Protection {
     None,
     Comma,
-    Equals,
     Matrix,
     MatrixComma,
 }
@@ -358,9 +358,8 @@ impl Protection {
         match self {
             Self::None => false,
             Self::Comma => *byte == b',',
-            Self::Equals => *byte == b'=',
-            Self::Matrix => matches!(byte, b';' | b'='),
-            Self::MatrixComma => matches!(byte, b',' | b';' | b'='),
+            Self::Matrix => *byte == b';',
+            Self::MatrixComma => matches!(byte, b',' | b';'),
         }
     }
 }

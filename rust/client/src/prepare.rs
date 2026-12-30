@@ -1033,7 +1033,7 @@ impl Operation {
             .ok_or_else(|| content.error(Code::InvalidDeclaration))?
             // Only syntactically valid media keys govern a representation. Exclude
             // other entries before inspecting their value; raw declarations retain them.
-            .filter(|(key, _)| parse_media(key, true).is_ok())
+            .filter(|(key, _)| self.parse_key(key, true).is_ok())
             .map(|(key, value)| self.media_declaration(key, value, work))
             .collect()
     }
@@ -1115,10 +1115,10 @@ impl Operation {
             return Ok(None);
         }
         let (key, value) = entries.next().unwrap();
-        if parse_media(key, true).is_ok() {
+        if self.parse_key(key, true).is_ok() {
             return Ok(None);
         }
-        parse_media(selected, false)?;
+        self.parse_key(selected, false)?;
         self.media_declaration(selected, value, work).map(Some)
     }
     // The protocol target is shared by body descriptions and content parameters.
@@ -1596,7 +1596,7 @@ impl Operation {
         }
         crate::array_format::inspect(
             &self.store.graph,
-            &crate::schema_facts::SchemaSelection(vec![crate::graph::key(&schema.value)]),
+            &crate::schema_facts::SchemaSelection::of(vec![crate::graph::key(&schema.value)]),
             p.config(),
             false,
             facts,
@@ -1739,7 +1739,7 @@ impl Operation {
                 ignored_media: if keys_only {
                     Vec::new()
                 } else {
-                    ignored_media(&declaration.target, &mut work)?
+                    ignored_media(self, &declaration.target, &mut work)?
                 },
                 declaration,
                 media: media
@@ -2386,7 +2386,7 @@ impl Operation {
                 }
                 let (key, value) = entries.next().unwrap();
                 // Any other type is read below, as for each parameter with `content`.
-                let media = parse_media(key, true)?;
+                let media = self.parse_key(key, true)?;
                 if media.essence == "application/x-www-form-urlencoded" {
                     Some(Box::new(self.media_declaration(key, value, work)?))
                 } else {
@@ -2494,7 +2494,8 @@ impl Operation {
                 }
                 let (media_type, authored) = content.members().unwrap().next().unwrap();
                 let media_type = work.text(&authored, media_type)?;
-                let parsed = parse_media(&media_type, true)
+                let parsed = self
+                    .parse_key(&media_type, true)
                     .map_err(|_| authored.error(Code::InvalidDeclaration))?;
                 // A range names no one media type, but a parameter holds text, so these
                 // two are read as text/plain.
@@ -2825,10 +2826,14 @@ impl Operation {
     }
     /// Build the Accept field for a concrete success media type and the status
     /// codes whose error representations the caller wants to negotiate.
+    /// The type matches a declared range when each parameter that both name has an equal value, so
+    /// text/plain matches a declared text/plain; charset=utf-8. Accept gets the type as given.
     /// In OpenAPI 3.2, explicitly selecting text/event-stream may use concrete
     /// declarations. This does not offer SSE automatically or validate payloads.
     /// A matching wildcard alone still allows an Accept header and says nothing
     /// about the framing or schemas of a response.
+    /// A declared range with a `q` parameter is not written, as Accept would read it as a weight,
+    /// but the media type can match it.
     /// In Swagger 2.0 this uses the effective produces list. None requests
     /// all declared ranges for responses that can have bodies. Supplying a
     /// type requires a matching success representation. This explicit choice
@@ -2990,6 +2995,18 @@ impl Operation {
                         let given = fields.iter().position(|f| f.name == *name);
                         let mut pairs: Vec<_> =
                             given.map_or(Ok(vec![]), |i| write(&fields[i..=i], false))?;
+                        if let Some(value) = given.and_then(|i| fields[i].value())
+                            && !pairs.is_empty()
+                        {
+                            let encoding = media.encoding.as_ref().and_then(|e| e.get(name));
+                            let style =
+                                crate::form::style(encoding.as_ref(), Edition::OpenApi32, false)?;
+                            pairs = key_pairs(name, Some(value), style, &pairs);
+                            // The key is a pair of its own then, beside the member's.
+                            if pairs.is_empty() {
+                                continue;
+                            }
+                        }
                         let mut key = (schemes[0].as_str(), vec![uri::origin(&target)?]);
                         if pairs.is_empty() {
                             if !schemes.iter().any(|n| elected(n)) {
@@ -3239,16 +3256,12 @@ impl Operation {
                         Some(Carrier::Cookie)
                     }
                     ParameterLocation::Query => {
-                        let pairs: Vec<_> = scalar
-                            .pairs
-                            .iter()
-                            .filter(|(n, _)| {
-                                let name = uri::form_decode(n);
-                                name.strip_prefix(p.name())
-                                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('['))
-                            })
-                            .cloned()
-                            .collect();
+                        let value = match &value.value {
+                            ParameterValue::Logical(value) => Some(value),
+                            _ => None,
+                        };
+                        let style = p.content.is_none().then(|| p.config());
+                        let pairs = key_pairs(p.name(), value, style, &scalar.pairs);
                         (!pairs.is_empty()).then_some(Carrier::Query { pairs })
                     }
                     _ => None,
@@ -4057,7 +4070,9 @@ pub(crate) fn part_header(
             let (Some((media, authored)), None) = (entries.next(), entries.next()) else {
                 return Err(invalid(&content));
             };
-            let media = parse_media(media, true).map_err(|_| invalid(&authored))?;
+            let media = Edition::OpenApi32
+                .parse_key(media, true)
+                .map_err(|_| invalid(&authored))?;
             if authored.get("$ref").is_some() {
                 work.resolve(graph, &authored, ReferenceKind::MediaType)?;
             }
@@ -4259,6 +4274,28 @@ fn charge_parameter(
     Ok(())
 }
 
+/// Those of a query field's `pairs` that carry an API key of the field's `name`. An exploded
+/// `form` object writes only its members' names, so it carries the key in a defined member of
+/// that name. Another member's name, as `key[x]`, only looks like the key's.
+fn key_pairs(
+    name: &str,
+    value: Option<&Value>,
+    style: Option<crate::style::Config>,
+    pairs: &[(String, String)],
+) -> Vec<(String, String)> {
+    let members = style.is_some_and(|s| s.style == crate::style::Style::Form && s.explode);
+    if members
+        && let Some(object) = value.filter(|v| v.kind() == ValueKind::Object)
+        && object.get(name).is_none_or(|v| v.kind() == ValueKind::Null)
+    {
+        return Vec::new();
+    }
+    let carries = |(n, _): &&(String, String)| {
+        let written = uri::form_decode(n);
+        (written.strip_prefix(name)).is_some_and(|rest| rest.is_empty() || rest.starts_with('['))
+    };
+    pairs.iter().filter(carries).cloned().collect()
+}
 fn serialize_style(
     value: &Value,
     format: Option<crate::ArrayFormat>,
@@ -4482,7 +4519,7 @@ fn admit_response_keys(node: &Value, work: &mut DescriptorWork<'_>) -> Result<()
         {
             work.entry(&value)?;
             work.admit_text(&value, key)?;
-            if parse_media(key, true).is_err() {
+            if Edition::OpenApi32.parse_key(key, true).is_err() {
                 continue;
             }
             if value.kind() != ValueKind::Object {
@@ -4499,6 +4536,7 @@ fn admit_response_keys(node: &Value, work: &mut DescriptorWork<'_>) -> Result<()
 }
 
 pub(crate) fn ignored_media(
+    operation: &Operation,
     node: &Value,
     work: &mut DescriptorWork<'_>,
 ) -> Result<Vec<(String, Code)>, Diagnostic> {
@@ -4507,7 +4545,7 @@ pub(crate) fn ignored_media(
         && let Some(entries) = content.members()
     {
         for (key, v) in entries {
-            if let Err(e) = parse_media(key, true) {
+            if let Err(e) = operation.parse_key(key, true) {
                 work.entry(&v)?;
                 ignored.push((work.text(&v, key)?, e.code()));
             }
@@ -4562,37 +4600,47 @@ fn event_stream_available(
         let Some(content) = response.get("content") else {
             continue;
         };
-        let mut best = None;
-        let mut tied = false;
+        // The closest keys: those with the most parameters that the choice names, then those
+        // with the fewest others. Several can be equally close, such as two charsets when the
+        // choice names none.
+        let mut closest: Vec<(MediaType, Value)> = Vec::new();
+        let mut rank = None;
         for (name, value) in content.members().into_iter().flatten() {
             work.admit_text(&value, name)?;
-            let Ok(key) = parse_media(name, false) else {
+            let Ok(key) = operation.parse_key(name, false) else {
                 continue;
             };
-            if let Some(rank) = media_matches(&key, selected) {
-                if best.as_ref().is_none_or(|(old, _)| rank > *old) {
-                    best = Some((rank, value));
-                    tied = false;
-                } else if best.as_ref().is_some_and(|(old, _)| rank == *old) {
-                    tied = true;
+            if !accepts_choice(&key, selected) {
+                continue;
+            }
+            let named = |(name, _): &(&str, &str)| selected.parameter(name).is_some();
+            let shared = key.parameters().filter(named).count();
+            let others = key.parameters().count() - shared;
+            let next = Some((shared, std::cmp::Reverse(others)));
+            if next > rank {
+                rank = next;
+                closest.clear();
+            }
+            if next == rank {
+                if closest.iter().any(|(other, _)| *other == key) {
+                    return Err(content.error(Code::AmbiguousSelection));
+                }
+                closest.push((key, value));
+            }
+        }
+        for (_, entry) in &closest {
+            let media = operation.resolve_media(entry, &mut work)?;
+            // Whole-stream and per-item schemas are independently optional.
+            // Header negotiation checks their shapes, not their contents.
+            for field in ["schema", "itemSchema"] {
+                if let Some(schema) = media.get(field)
+                    && !matches!(schema.kind(), ValueKind::Object | ValueKind::Boolean)
+                {
+                    return Err(schema.error(Code::InvalidDeclaration));
                 }
             }
+            found = true;
         }
-        if tied {
-            return Err(content.error(Code::AmbiguousSelection));
-        }
-        let Some((_, entry)) = best else { continue };
-        let media = operation.resolve_media(&entry, &mut work)?;
-        // Whole-stream and per-item schemas are independently optional.
-        // Header negotiation checks their shapes, not their contents.
-        for field in ["schema", "itemSchema"] {
-            if let Some(schema) = media.get(field)
-                && !matches!(schema.kind(), ValueKind::Object | ValueKind::Boolean)
-            {
-                return Err(schema.error(Code::InvalidDeclaration));
-            }
-        }
-        found = true;
     }
     Ok(found)
 }
@@ -4605,7 +4653,9 @@ fn accept_header(
     use std::collections::BTreeSet;
     let limits = &operation.store.limits;
     let openapi32 = operation.store.edition == Ok(Edition::OpenApi32);
-    let selected = selected.map(|s| parse_media(s, false)).transpose()?;
+    let selected = selected
+        .map(|s| operation.parse_key(s, false))
+        .transpose()?;
     let mut ranges = BTreeSet::new();
     let mut matched = false;
     let mut success_keys = false;
@@ -4628,7 +4678,7 @@ fn accept_header(
         // A content that is no object matches nothing, as a malformed key does.
         for (name, _) in content.members().into_iter().flatten() {
             success_keys |= success;
-            let Ok(range) = parse_media(name, true) else {
+            let Ok(range) = operation.parse_key(name, true) else {
                 continue;
             };
             if openapi32
@@ -4639,13 +4689,15 @@ fn accept_header(
             {
                 continue;
             }
+            // `Accept` would read a `q` as a weight (RFC 9110 §12.5.1), so such a key is not
+            // written there. A type chosen by the caller can still match it.
+            if covers_success && let Some(media) = &selected {
+                matched |= accepts_choice(&range, media);
+            }
             if range.parameter("q").is_some() {
                 continue;
             }
             success_range |= success;
-            if covers_success && let Some(media) = &selected {
-                matched |= accepts_choice(&range, media);
-            }
             if include && ranges.insert(range.to_string()) {
                 bytes = bytes.saturating_add(name.len() + 2);
                 if bytes > limits.document_bytes {
@@ -4759,13 +4811,11 @@ fn swagger_accept(
         let Ok(range) = parse_media(name, true) else {
             continue;
         };
-        if range.parameter("q").is_some() {
-            return Err(item.error(Code::InvalidMedia));
-        }
         if let Some(media) = &choice {
             matched |= accepts_choice(&range, media);
         }
-        if include {
+        // As for a response's media keys, `Accept` would read a `q` as a weight.
+        if include && range.parameter("q").is_none() {
             ranges.insert(range.to_string());
         }
     }
@@ -4846,7 +4896,7 @@ fn prepare_body(
     };
     let mut entries = Vec::new();
     for m in decl.media.iter().chain(&completed) {
-        if let Ok(key) = parse_media(&m.media_type, true) {
+        if let Ok(key) = edition.parse_key(&m.media_type, true) {
             entries.push((m, key));
         }
     }
@@ -4871,7 +4921,9 @@ fn prepare_body(
             && excluded_sequence(&key.essence)
     };
     let (selected, representation) = if let Some(selected) = &input.selection.media {
-        let key = parse_media(selected, false).map_err(|e| source.error(e.code))?;
+        let key = edition
+            .parse_key(selected, false)
+            .map_err(|e| source.error(e.code))?;
         let mut best = None;
         let mut tied = false;
         for (m, pattern) in &entries {
@@ -4949,6 +5001,7 @@ fn prepare_body(
             );
         }
     };
+    let selected = MediaType::with_quotes(selected.trim_matches([' ', '\t'])).into_owned();
     if edition == Edition::Swagger20
         && source
             .get("in")
@@ -4992,7 +5045,7 @@ fn prepare_body(
                     v.raw().len(),
                 )));
             }
-            if !parse_media(&selected, false)?.is_json() {
+            if !edition.parse_key(&selected, false)?.is_json() {
                 return Err(source.error(Code::UnsupportedMedia));
             }
             (Arc::<[u8]>::from(v.raw().as_bytes()), "json")

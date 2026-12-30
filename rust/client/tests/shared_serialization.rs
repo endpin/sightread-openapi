@@ -239,6 +239,70 @@ fn path_reserved_applicability_and_literal_header_atoms() {
     }
 }
 #[test]
+fn a_reserved_path_value_passes_an_equals_sign_under_every_style() {
+    for (style, explode, value, reserved, encoded) in [
+        ("simple", false, r#""a=b""#, "a=b", "a%3Db"),
+        ("simple", true, r#"{"k":"a=b"}"#, "k=a=b", "k=a%3Db"),
+        ("label", false, r#""a=b""#, ".a=b", ".a%3Db"),
+        ("label", true, r#"{"k":"a=b"}"#, ".k=a=b", ".k=a%3Db"),
+        ("matrix", false, r#""a=b""#, ";p=a=b", ";p=a%3Db"),
+        ("matrix", false, r#"["a=b","c"]"#, ";p=a=b,c", ";p=a%3Db,c"),
+        (
+            "matrix",
+            true,
+            r#"["a=b","c"]"#,
+            ";p=a=b;p=c",
+            ";p=a%3Db;p=c",
+        ),
+        ("matrix", true, r#"{"k":"a=b"}"#, ";k=a=b", ";k=a%3Db"),
+        // The first `=` ends a name, so one inside the name is encoded.
+        (
+            "simple",
+            true,
+            r#"{"k=l":"a=b"}"#,
+            "k%3Dl=a=b",
+            "k%3Dl=a%3Db",
+        ),
+        (
+            "label",
+            true,
+            r#"{"k=l":"a=b"}"#,
+            ".k%3Dl=a=b",
+            ".k%3Dl=a%3Db",
+        ),
+        (
+            "matrix",
+            true,
+            r#"{"k=l":"a=b"}"#,
+            ";k%3Dl=a=b",
+            ";k%3Dl=a%3Db",
+        ),
+    ] {
+        for version in VERSIONS {
+            let config = json!({"allowReserved":true,"style":style,"explode":explode});
+            let d = parameter_doc(version, "path", "p", config, Limits::default(), None);
+            let r = d
+                .operation_id("send")
+                .unwrap()
+                .request()
+                .parameter_exact(ParameterLocation::Path, "p", &exact(value))
+                .prepare()
+                .unwrap();
+            // Before 3.2 the field changes nothing in a path.
+            let expected = if version.starts_with("3.2") {
+                reserved
+            } else {
+                encoded
+            };
+            assert_eq!(
+                r.target(),
+                format!("https://api.example/{expected}"),
+                "{version} {style} {explode} {value}"
+            );
+        }
+    }
+}
+#[test]
 fn form_style_and_content_profiles_keep_32_outer_array_expansion() {
     for version in VERSIONS {
         for (encoding, input, schema, expected) in [

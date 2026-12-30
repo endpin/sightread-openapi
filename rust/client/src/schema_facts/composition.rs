@@ -6,22 +6,38 @@ pub(crate) enum Reading {
     Nodes(Vec<NodeKey>),
     Choose(Value),
 }
+/// Which entries of `anyOf` and `oneOf` to read beside `$ref` and `allOf`.
+#[derive(Clone, Copy)]
+pub(crate) enum Entries<'a> {
+    None,
+    All,
+    /// All but those of these keywords.
+    Except(&'a HashSet<NodeKey>),
+    /// Those that are chosen. A keyword without a choice asks for one.
+    Chosen(&'a [Choice]),
+}
+/// What to read of a keyword's entries: one of them, or none.
+pub(crate) type Choice = (NodeKey, Option<NodeKey>);
 
 pub(crate) fn read(
     graph: &Graph,
     roots: &SchemaSelection,
-    choices: Option<&[(NodeKey, Option<NodeKey>)]>,
+    choices: Option<&[Choice]>,
     work: &mut FactWork<'_>,
 ) -> Result<Reading, Diagnostic> {
-    read_branches(graph, roots, choices, work, true)
+    read_branches(
+        graph,
+        roots,
+        choices.map_or(Entries::All, Entries::Chosen),
+        work,
+    )
 }
 
 pub(crate) fn read_branches(
     graph: &Graph,
     roots: &SchemaSelection,
-    choices: Option<&[(NodeKey, Option<NodeKey>)]>,
+    entries: Entries<'_>,
     work: &mut FactWork<'_>,
-    alternatives: bool,
 ) -> Result<Reading, Diagnostic> {
     let mut nodes = Vec::new();
     enum Step {
@@ -96,7 +112,7 @@ pub(crate) fn read_branches(
             nodes.push(node);
         }
         for keyword in ["allOf", "oneOf", "anyOf"] {
-            if !alternatives && keyword != "allOf" {
+            if keyword != "allOf" && matches!(entries, Entries::None) {
                 continue;
             }
             let Some(site) = value.get(keyword) else {
@@ -106,21 +122,23 @@ pub(crate) fn read_branches(
                 .elements()
                 .filter(|a| a.len() > 0)
                 .ok_or_else(|| site.error(Code::InvalidDeclaration))?;
-            if keyword != "allOf"
-                && let Some(choices) = choices
-            {
-                work.charge(choices.len() + 1, &site)?;
-                let Some((_, child)) = choices.iter().find(|(n, _)| *n == key(&site)) else {
-                    return Ok(Reading::Choose(site.clone()));
-                };
-                if let Some(child) = child {
-                    pending.push(Step::Visit(*child, depth + 1, refs));
+            match entries {
+                Entries::Chosen(choices) if keyword != "allOf" => {
+                    work.charge(choices.len() + 1, &site)?;
+                    let Some((_, child)) = choices.iter().find(|(n, _)| *n == key(&site)) else {
+                        return Ok(Reading::Choose(site.clone()));
+                    };
+                    if let Some(child) = child {
+                        pending.push(Step::Visit(*child, depth + 1, refs));
+                    }
+                    continue;
                 }
-            } else {
-                for child in children {
-                    work.charge(1, &child)?;
-                    pending.push(Step::Visit(key(&child), depth + 1, refs));
-                }
+                Entries::Except(keywords) if keywords.contains(&key(&site)) => continue,
+                _ => {}
+            }
+            for child in children {
+                work.charge(1, &child)?;
+                pending.push(Step::Visit(key(&child), depth + 1, refs));
             }
         }
     }
@@ -185,98 +203,14 @@ pub(crate) fn possible(
     Ok(Err(refusal))
 }
 
-/// What to read of a keyword's entries: one of them, or none.
-pub(crate) type Choice = (NodeKey, Option<NodeKey>);
-
-/// The `anyOf` and `oneOf` keywords with an entry that gives its value no type. Such a keyword is
-/// ambiguous (OAS 3.2.1 §4.24.4.2), so its entries decide nothing, and the answer reads none.
-pub(crate) fn ambiguous(
-    graph: &Graph,
-    roots: &SchemaSelection,
-    work: &mut FactWork<'_>,
-) -> Result<Vec<Choice>, Diagnostic> {
-    enum Step {
-        Enter(NodeKey),
-        Leave(NodeKey, Option<NodeKey>),
-    }
-    let mut skipped = Vec::new();
-    // Whether a schema gives its value a type. `None` for one that is still being read, and for a
-    // reference that leads back to it, which say nothing at all.
-    let mut typed: HashMap<NodeKey, Option<bool>> = HashMap::new();
-    let mut pending: Vec<_> = roots.0.iter().map(|&n| Step::Enter(n)).collect();
-    while let Some(step) = pending.pop() {
-        let (Step::Enter(node) | Step::Leave(node, _)) = step;
-        let value = graph.value(node);
-        let entries = |keyword| value.get(keyword).into_iter().flat_map(children);
-        match step {
-            Step::Enter(_) => {
-                work.charge(1, &value)?;
-                if typed.contains_key(&node) {
-                    continue;
-                }
-                typed.insert(node, None);
-                let target = match value.get("$ref") {
-                    Some(edge) => {
-                        let kind = SchemaReferenceKind::Ref;
-                        let found =
-                            graph.schema_target(node, key(&edge), kind, work.cancellation)?;
-                        Some(found.target)
-                    }
-                    None => None,
-                };
-                pending.push(Step::Leave(node, target));
-                pending.extend(target.map(Step::Enter));
-                for keyword in ["allOf", "oneOf", "anyOf"] {
-                    pending.extend(entries(keyword).map(Step::Enter));
-                }
-            }
-            Step::Leave(_, target) => {
-                let target = target.and_then(|target| typed[&target]);
-                if value.members().is_some_and(|m| m.len() == 1) && value.get("$ref").is_some() {
-                    typed.insert(node, target);
-                    continue;
-                }
-                let mut gives = target == Some(true)
-                    || value.as_bool() == Some(false)
-                    || value.get("type").is_some()
-                    || entries("allOf").any(|entry| typed[&entry] == Some(true));
-                for keyword in ["oneOf", "anyOf"] {
-                    if entries(keyword).any(|entry| typed[&entry] == Some(false)) {
-                        skipped.push((key(&value.get(keyword).expect("it has entries")), None));
-                    } else {
-                        gives |= entries(keyword).any(|entry| typed[&entry] == Some(true));
-                    }
-                }
-                typed.insert(node, Some(gives));
-            }
-        }
-    }
-    Ok(skipped)
-}
-fn children(site: Value) -> Vec<NodeKey> {
-    let entries = site.elements().into_iter().flatten();
-    entries.map(|entry| key(&entry)).collect()
-}
-
 /// Visit each possible reading without retaining the Cartesian product.
 pub(crate) fn each(
     graph: &Graph,
     roots: &SchemaSelection,
     work: &mut FactWork<'_>,
-    visit: impl FnMut(&[NodeKey], &mut FactWork<'_>) -> Result<(), Diagnostic>,
-) -> Result<(), Diagnostic> {
-    each_beside(graph, roots, Vec::new(), work, visit)
-}
-
-/// [`each`], where `chosen` settles some keywords beforehand.
-pub(crate) fn each_beside(
-    graph: &Graph,
-    roots: &SchemaSelection,
-    chosen: Vec<Choice>,
-    work: &mut FactWork<'_>,
     mut visit: impl FnMut(&[NodeKey], &mut FactWork<'_>) -> Result<(), Diagnostic>,
 ) -> Result<(), Diagnostic> {
-    let mut pending = vec![chosen];
+    let mut pending = vec![Vec::new()];
     while let Some(choices) = pending.pop() {
         match read(graph, roots, Some(&choices), work)? {
             Reading::Nodes(nodes) => visit(&nodes, work)?,

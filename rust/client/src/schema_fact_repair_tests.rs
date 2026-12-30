@@ -12,7 +12,7 @@ fn document(value: &Json) -> Document {
     Document::parse(serde_json::to_vec(value).unwrap(), None, Limits::default()).unwrap()
 }
 fn selection(doc: &Document, names: &[String]) -> SchemaSelection {
-    SchemaSelection(
+    SchemaSelection::of(
         names
             .iter()
             .map(|name| {
@@ -85,7 +85,7 @@ fn repeated_fact_queries_keep_answers_provenance_and_work_independent() {
     }
     let empty = query(
         &doc.0.graph,
-        &SchemaSelection(vec![]),
+        &SchemaSelection::of(vec![]),
         FactQuery::Types,
         &mut shared,
     )
@@ -315,7 +315,7 @@ fn frozen_flat_shape_controls() {
         let mut work = FactWork::new(&doc.0.limits, &token);
         let result = query(
             &doc.0.graph,
-            &SchemaSelection(twice),
+            &SchemaSelection::of(twice),
             FactQuery::ObjectShape,
             &mut work,
         )

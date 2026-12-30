@@ -68,7 +68,9 @@ To request a declared event stream explicitly, call
 header to `operation.request().header(header)`. Automatic negotiation in
 OpenAPI 3.2 still omits concrete event-stream keys. For a newly supported
 concrete choice, the client resolves each matching success declaration
-using the most specific applicable key. Whole-stream `schema` and
+using the closest key. A key matches when each parameter that it shares with
+the choice has an equal value, so `text/event-stream` also selects a declared
+`text/event-stream; charset=utf-8`. Whole-stream `schema` and
 `itemSchema` may occur together, separately, or neither. Negotiating a
 header does not check payload values or establish framing. An existing
 wildcard match can still supply the header without inspecting media details.

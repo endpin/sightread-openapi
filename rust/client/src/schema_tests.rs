@@ -13,7 +13,7 @@ fn frozen_nullable_declaration_controls() {
     .unwrap();
     for case in controls["cases"].as_array().unwrap() {
         let doc = Document::parse(case["document"].to_string(), None, Limits::default()).unwrap();
-        let selection = SchemaSelection(
+        let selection = SchemaSelection::of(
             case["selection"]
                 .as_array()
                 .unwrap()
@@ -138,7 +138,7 @@ fn select_query(action: &str) -> FactQuery<'_> {
 fn run_fact(doc: &Document, schema: &SchemaHandle, action: &str) -> Json {
     let token = Cancellation::default();
     let mut work = FactWork::new(&doc.0.limits, &token);
-    let mut selection = SchemaSelection(vec![schema.key]);
+    let mut selection = SchemaSelection::of(vec![schema.key]);
     let mut answer = None;
     for action in action.split('/') {
         let fact = query(&doc.0.graph, &selection, select_query(action), &mut work).unwrap();
@@ -384,7 +384,7 @@ fn frozen_contributor_provenance_contract() {
             );
         }
         let doc = builder.build(ids["entry"]).unwrap();
-        let selection = SchemaSelection(
+        let selection = SchemaSelection::of(
             case["selection"]
                 .as_array()
                 .unwrap()
@@ -846,7 +846,7 @@ fn reference_work_depth_cancellation_and_lifetimes_are_independent() {
     let mut work = FactWork::new(&limits, &token);
     let error = query(
         &doc.0.graph,
-        &SchemaSelection(vec![schema.key]),
+        &SchemaSelection::of(vec![schema.key]),
         FactQuery::Types,
         &mut work,
     )
@@ -869,7 +869,7 @@ fn reference_work_depth_cancellation_and_lifetimes_are_independent() {
     assert!(
         query(
             &doc.0.graph,
-            &SchemaSelection(vec![direct.key]),
+            &SchemaSelection::of(vec![direct.key]),
             FactQuery::Types,
             &mut work
         )
@@ -880,7 +880,7 @@ fn reference_work_depth_cancellation_and_lifetimes_are_independent() {
     loop {
         if let Err(error) = query(
             &doc.0.graph,
-            &SchemaSelection(vec![direct.key]),
+            &SchemaSelection::of(vec![direct.key]),
             FactQuery::Types,
             &mut work,
         ) {
@@ -919,7 +919,7 @@ fn width_is_not_reference_depth_and_long_chain_checks_exact_hop() {
         assert!(matches!(
             query(
                 &doc.0.graph,
-                &SchemaSelection(vec![h.key]),
+                &SchemaSelection::of(vec![h.key]),
                 FactQuery::Types,
                 &mut work
             )
@@ -945,7 +945,7 @@ fn width_is_not_reference_depth_and_long_chain_checks_exact_hop() {
     let mut work = FactWork::new(&limits, &token);
     let error = query(
         &doc.0.graph,
-        &SchemaSelection(vec![h.key]),
+        &SchemaSelection::of(vec![h.key]),
         FactQuery::Types,
         &mut work,
     )
@@ -971,7 +971,7 @@ fn open_name_sessions_do_not_retain_query_state_in_snapshot() {
         assert!(matches!(
             query(
                 &doc.0.graph,
-                &SchemaSelection(vec![handle.key]),
+                &SchemaSelection::of(vec![handle.key]),
                 FactQuery::Property(&format!("p{n}")),
                 &mut work
             )
@@ -1045,7 +1045,7 @@ fn schema_edge_limits_and_cancellation_preserve_owner_free_failures() {
     let mut work = FactWork::new(&doc.0.limits, &token);
     let fact = query(
         &doc.0.graph,
-        &SchemaSelection(vec![schema.key]),
+        &SchemaSelection::of(vec![schema.key]),
         FactQuery::Types,
         &mut work,
     )
@@ -1373,7 +1373,7 @@ fn cancellation_inside_indexing_and_fact_work_never_publishes_partial_state() {
     let mut work = FactWork::new(&doc.0.limits, &token);
     let error = query(
         &doc.0.graph,
-        &SchemaSelection(vec![schema.key]),
+        &SchemaSelection::of(vec![schema.key]),
         FactQuery::Types,
         &mut work,
     )

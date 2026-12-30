@@ -1,6 +1,7 @@
 //! Owner-free, demand-driven declaration facts for selected forms and inspection.
 //! No instance validation, branches, defaults, coercion, acquisition or Store cache.
 #![allow(dead_code)] // Unconsumed facts remain private for subsequent finite coding work.
+pub(crate) mod alternatives;
 pub(crate) mod composition;
 use crate::diagnostics::{Code, DiagnosticReason, LimitKind};
 use crate::exact::Value;
@@ -9,8 +10,24 @@ use crate::schema::{SchemaProfile, SchemaReason, SchemaReferenceKind};
 use crate::{Cancellation, Diagnostic, Limits};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct SchemaSelection(pub Vec<NodeKey>);
+/// The schemas that describe one value, and those among them that an ambiguous `anyOf` or `oneOf` of
+/// OpenAPI 3.2 gives. The latter admit every type and say nothing of a coding or of items.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SchemaSelection(pub Vec<NodeKey>, pub Vec<NodeKey>);
+impl SchemaSelection {
+    pub(crate) fn of(schemas: Vec<NodeKey>) -> Self {
+        Self(schemas, Vec::new())
+    }
+    /// Without the schemas of an ambiguous keyword.
+    pub(crate) fn unambiguous(&self) -> std::borrow::Cow<'_, Self> {
+        if self.1.is_empty() {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let ambiguous: HashSet<_> = self.1.iter().collect();
+        let own = self.0.iter().filter(|node| !ambiguous.contains(node));
+        std::borrow::Cow::Owned(Self::of(own.copied().collect()))
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FactQuery<'a> {
     Types,
@@ -600,7 +617,7 @@ fn local_fact(
                     return Ok(invalid(&properties));
                 }
                 if let Some(property) = properties.get(name) {
-                    return Ok(known(FactValue::Selection(SchemaSelection(vec![key(
+                    return Ok(known(FactValue::Selection(SchemaSelection::of(vec![key(
                         &property,
                     )]))));
                 }
@@ -609,7 +626,7 @@ fn local_fact(
                 None => absent(),
                 Some(v) if v.as_bool().is_some() => absent(),
                 Some(v) if v.members().is_some() => {
-                    known(FactValue::Selection(SchemaSelection(vec![key(&v)])))
+                    known(FactValue::Selection(SchemaSelection::of(vec![key(&v)])))
                 }
                 Some(v) => invalid(&v),
             }
@@ -624,14 +641,14 @@ fn local_fact(
                 let mut selections = Vec::new();
                 for v in values {
                     work.charge(1, &v)?;
-                    selections.push(SchemaSelection(vec![key(&v)]));
+                    selections.push(SchemaSelection::of(vec![key(&v)]));
                 }
                 known(FactValue::Items(Items::Positional(selections)))
             } else if let Some(item) = value.get("items") {
                 if item.members().is_some() || (profile.modern() && item.as_bool().is_some()) {
-                    known(FactValue::Items(Items::Homogeneous(SchemaSelection(vec![
-                        key(&item),
-                    ]))))
+                    known(FactValue::Items(Items::Homogeneous(SchemaSelection::of(
+                        vec![key(&item)],
+                    ))))
                 } else {
                     invalid(&item)
                 }
@@ -740,7 +757,7 @@ impl Accumulator {
         at: &Value,
     ) -> Result<bool, Diagnostic> {
         if self.value.is_none() {
-            let empty = SchemaSelection(Vec::new());
+            let empty = SchemaSelection::of(Vec::new());
             self.value = Some(if items {
                 FactValue::Items(Items::Homogeneous(empty))
             } else {

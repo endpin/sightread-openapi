@@ -174,6 +174,29 @@ fn a_part_elects_its_media_type_from_a_list_or_range() {
     assert_eq!(reason(&error), Some(FormReason::PartMediaMismatch));
 }
 
+/// OAS 3.2.1 §4.15.4.7 writes this key without the quotes that a `Content-Type` needs.
+#[test]
+fn a_key_with_an_unquoted_media_type_is_sent_with_its_quotes() {
+    for key in [
+        "multipart/related; type=text/html",
+        r#"multipart/related; type="text/html""#,
+    ] {
+        let content = json!({key: {
+            "prefixEncoding": [{"contentType": "text/html"}],
+            "itemEncoding": {"contentType": "text/css"}
+        }});
+        let part = |text: &str| Part::value(exact(json!(text)));
+        let (media, body) = send(content, |r| r.multipart([part("<p>"), part("p{}")])).unwrap();
+        let expected = r#"multipart/related; type="text/html"; boundary=B"#;
+        assert_eq!(media, expected, "{key}");
+        let parts = [
+            ("Content-Type: text/html", "<p>"),
+            ("Content-Type: text/css", "p{}"),
+        ];
+        assert_eq!(body, wire(&parts));
+    }
+}
+
 #[test]
 fn text_outside_form_data_names_its_charset() {
     let text = |media: &str| json!({"itemEncoding": {"contentType": media}});
@@ -190,6 +213,14 @@ fn text_outside_form_data_names_its_charset() {
     assert_eq!(
         mixed(text(labelled), json!(["é"])).unwrap(),
         wire(&[(&format!("Content-Type: {labelled}"), "é")])
+    );
+    let xml = "application/xml; charset=utf-8";
+    assert_eq!(
+        mixed(text(xml), json!(["é", "QUJD"])).unwrap(),
+        wire(&[
+            (&format!("Content-Type: {xml}"), "é"),
+            (&format!("Content-Type: {xml}"), "QUJD"),
+        ])
     );
     let error = mixed(text("text/html"), json!(["é"])).unwrap_err();
     assert_eq!(reason(&error), Some(FormReason::UnsupportedCoding));

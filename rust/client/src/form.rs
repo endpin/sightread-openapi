@@ -608,6 +608,16 @@ fn owned_parts(
     parts.into_iter().map(|p| p.into_owned(cancel)).collect()
 }
 impl ReadyField<'_> {
+    /// The JSON value of a field that holds one.
+    pub(crate) fn value(&self) -> Option<&Value> {
+        match &self.content {
+            ReadyValue::One(ReadyPart {
+                payload: Payload::Value(value),
+                ..
+            }) => Some(value),
+            _ => None,
+        }
+    }
     pub(crate) fn into_owned(
         self,
         cancel: &Cancellation,
@@ -965,7 +975,7 @@ pub(crate) fn encode<'a>(
     work: &mut Work<'_>,
 ) -> Result<(Arc<[u8]>, String), Diagnostic> {
     let graph = work.graph;
-    let parsed = crate::prepare::parse_media(selected, false)?;
+    let parsed = edition.parse_key(selected, false)?;
     let multipart = parsed.essence == "multipart/form-data";
     if !multipart && parsed.essence != "application/x-www-form-urlencoded" {
         return Err(located(
@@ -1137,7 +1147,7 @@ fn plan_content<'a>(
         return Err((error, None));
     }
     let item = rules.schema.and_then(|s| s.get("items"));
-    let item_schemas = rules.items(work).map_err(|e| (e, None))?;
+    let item_schemas = rules.items(work, parts.is_empty()).map_err(|e| (e, None))?;
     for (i, part) in parts.iter().enumerate() {
         let selection = item_schemas.as_ref().map(|s| s.at(i));
         let rules = Rules {
@@ -1233,6 +1243,7 @@ impl Rules<'_> {
     fn items(
         self,
         work: &mut Work<'_>,
+        empty: bool,
     ) -> Result<Option<crate::form_description::ItemSchemas>, Diagnostic> {
         self.selection
             .map(|s| {
@@ -1242,6 +1253,7 @@ impl Rules<'_> {
                     &mut work.facts,
                     self.source,
                     self.edition,
+                    empty,
                 )
             })
             .transpose()
@@ -1285,6 +1297,7 @@ fn plan<'a>(
                         &mut work.facts,
                         source,
                         edition == Edition::OpenApi32,
+                        false,
                     )?
                 } else {
                     roots.clone()
@@ -1319,7 +1332,7 @@ fn plan<'a>(
         if value.kind() == ValueKind::Array {
             let item = schema.and_then(|s| s.get("items"));
             let item_schemas = if styled.is_none() || multipart {
-                rules.items(work)?
+                rules.items(work, value.elements().is_none_or(|v| v.len() == 0))?
             } else {
                 None
             };
@@ -1628,7 +1641,7 @@ fn transfer_header(
             .target;
         let mut choices = Vec::new();
         if let Some(schema) = header.get("schema") {
-            let roots = SchemaSelection(vec![crate::graph::key(&schema)]);
+            let roots = SchemaSelection::of(vec![crate::graph::key(&schema)]);
             let crate::schema_facts::composition::Reading::Nodes(nodes) =
                 crate::schema_facts::composition::read(work.graph, &roots, None, &mut work.facts)?
             else {
@@ -1794,10 +1807,7 @@ fn plan_one<'a>(
         });
     let charset = parsed.parameter("charset");
     // US-ASCII text has the same bytes in UTF-8, and so has encoded text.
-    let us_ascii = charset.is_some_and(|v| v == "us-ascii")
-        && multipart
-        && parsed.essence.starts_with("text/")
-        && !parsed.is_json();
+    let us_ascii = charset.is_some_and(|v| v == "us-ascii") && multipart && parsed.is_text();
     if !us_ascii && charset.is_some_and(|v| v != "utf-8") {
         return Err(located(
             source,
@@ -1830,7 +1840,7 @@ fn plan_one<'a>(
             FormReason::StructuredMultipart,
         ));
     }
-    let binary_media = !parsed.is_json() && !parsed.essence.starts_with("text/");
+    let binary_media = !parsed.is_json() && !parsed.is_text();
     let mut transfer = None;
     let piece = match payload {
         Payload::Parts(_) | Payload::Fields(_) | Payload::Items(_) => {
@@ -1887,7 +1897,7 @@ fn plan_one<'a>(
             Piece::Bytes(b.clone())
         }
         Payload::Value(v) if parsed.is_json() => Piece::Json(v.clone()),
-        Payload::Value(v) if parsed.essence.starts_with("text/") => {
+        Payload::Value(v) if parsed.is_text() => {
             let piece = scalar_piece(v, work.limits.body_bytes)?;
             // RFC 2046 §4.1.2 reads text without a charset as US-ASCII. RFC 7578 §5.1.2 has
             // form data use UTF-8 instead. RFC 7303 §9.2 and §9.4 give the XML types a charset.
@@ -2113,7 +2123,7 @@ fn choose_part_media(
                 charset,
                 coded,
                 !coded && key.is_json(),
-                !coded && key.essence.starts_with("text/"),
+                !coded && key.is_text(),
             );
             compatible &= !key.essence.contains('*') && *first.get_or_insert(codec) == codec;
         }

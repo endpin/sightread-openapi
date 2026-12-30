@@ -415,7 +415,8 @@ pub(crate) fn inspect(
             continue;
         };
         let source = graph.value(first);
-        let reading = composition::each(graph, &SchemaSelection(nodes), work, |reading, work| {
+        let roots = SchemaSelection::of(nodes);
+        let reading = composition::each(graph, &roots, work, |reading, work| {
             if reading
                 .iter()
                 .any(|&node| graph.value(node).as_bool() == Some(false))

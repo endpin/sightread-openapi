@@ -125,15 +125,23 @@ or the request refuses with `InvalidHeader`.
 `allowReserved` applies to query in 3.0/3.1 and additionally path and form-style
 cookies in 3.2. Our component-safe expansion preserves applicable reserved data
 and valid `%HH` triples, including hex case. Invalid percent signs become `%25`.
-It protects raw query/form `#[]&=+`, path `/?#[]`, cookie separators, and matrix framing. A comma that the active style would join as data and delimiter refuses. Query and form names always remain logical
-names: `%74oken` is encoded as `%2574oken`, never silently renamed `token`.
+It protects raw query/form `#[]&=+`, path `/?#[]`, cookie separators, and the `;` of
+`matrix`. A path passes `=` in a value under every style, as reserved expansion does
+([RFC 6570 §3.2.3](https://www.rfc-editor.org/rfc/rfc6570#section-3.2.3)): names are
+encoded, so the first `=` ends the name. A comma in a value of an array or object that the
+style joins with commas becomes `%2C`: `["a,b","c"]` gives `a%2Cb,c`. In a
+`multipart/form-data` part, where nothing is percent-encoded, it refuses. Query and form
+names always remain logical names: `%74oken` is encoded as `%2574oken`, never silently renamed `token`.
 Percent triples are not decoded while constructing a request.
 
 A query API key may have any name, as a query parameter may, the empty one included. It
 goes out as a parameter with a `schema` does: `access key` gives `access%20key=…` and `%`
 gives `%25=…`. A declared parameter of the same name is the same field and writes the key
 in its own encoding. A name that only the input makes, such as `meta[x]` from an object, is
-no declared field, so a key of that name is sent as a further pair.
+no declared field, so a key of that name is sent as a further pair. An exploded `form`
+object writes its members' names and not its own, in a parameter as in an OpenAPI 3.2 whole
+query form. So for the key `token`, `{"other":"1"}` in the field `token` leaves the key to the
+credential, and both are sent: `other=1&token=…`. `{"token":"1"}` supplies it.
 
 Brackets inside a deepObject base/member name require an additional convention
 and refuse with `AmbiguousStyleDelimiter`. This is an interoperability policy,
