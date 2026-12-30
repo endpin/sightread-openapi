@@ -842,7 +842,7 @@
       "allowReserved": true
     },
     "input": "a;b=c/é:!",
-    "expected_fragment_utf8": ";p=a%3Bb%3Dc%2F%C3%A9:!",
+    "expected_fragment_utf8": ";p=a%3Bb=c%2F%C3%A9:!",
     "origin": "serialization-s2-review/ADDITIVE-VECTORS.json",
     "origin_sha256": "17d8e5be5edd9ef3f2695221041a84d4e5df341615dd2c596c3c9cef38bb7955",
     "parameter": {

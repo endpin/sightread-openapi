@@ -1,5 +1,11 @@
 # Unreleased (0.0.0)
 
+- **Changed request**: under `allowReserved`, an OpenAPI 3.2 path passes `=` in a value of a
+  `matrix` parameter and of an exploded `label` object, as it did under `simple`. `a=b` went out as
+  `;p=a%3Db` and now goes out as `;p=a=b`. OpenAPI defines the field by the reserved expansion of
+  RFC 6570, which passes `=` whatever the style. Names are still encoded, so the first `=` ends a
+  name.
+
 - **Changed request**: under OpenAPI 3.2, `Operation::accept` with `text/event-stream` matches a
   declared `text/event-stream; charset=utf-8`. It gave `InvalidMedia`, because an event stream key
   matched only when the choice named all its parameters. Now only a parameter that both name must be
