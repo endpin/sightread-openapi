@@ -412,6 +412,64 @@ fn a_chosen_type_matches_a_weighted_range() {
 }
 
 #[test]
+fn a_shadowed_success_range_cannot_supply_an_explicit_choice() {
+    let mut responses = json!({"2XX": {"description":"range", "content":{"application/json":{}}}});
+    let accept = |r: &serde_json::Value| {
+        operation("/", json!({"responses": r})).accept(Some("application/json"), &[])
+    };
+    for status in 200..299 {
+        responses[status.to_string()] = json!({"description":"exact","content":{"text/plain":{}}});
+    }
+    assert_eq!(
+        accept(&responses).unwrap().unwrap().value(),
+        b"application/json"
+    );
+    responses["299"] = json!({"description":"empty"});
+    assert_eq!(accept(&responses).unwrap_err().code(), Code::InvalidMedia);
+    responses["200"]["content"] = json!({"application/json":{}});
+    assert_eq!(
+        accept(&responses).unwrap().unwrap().value(),
+        b"application/json"
+    );
+}
+
+#[test]
+fn accept_does_not_offer_only_an_error_when_default_covers_success() {
+    let mut responses = json!({
+        "default": {"description":"download", "content":{"application/json;q=0.5":{}}},
+        "400": {"description":"error", "content":{"application/problem+json":{}}}
+    });
+    let op = |r: &serde_json::Value| operation("/", json!({"responses": r}));
+    let generated = |r: &serde_json::Value| {
+        let req = op(r).request().prepare().unwrap();
+        req.headers()
+            .iter()
+            .find(|h| h.name() == "Accept")
+            .map(|h| h.value().to_vec())
+    };
+    assert_eq!(generated(&responses), None);
+    let chosen = op(&responses)
+        .accept(Some("application/json"), &[])
+        .unwrap()
+        .unwrap();
+    assert_eq!(chosen.value(), b"application/json");
+    responses["200"] = json!({"description":"empty"});
+    assert_eq!(generated(&responses), None);
+    // A range leaves default no success status. Error declarations still apply.
+    responses["2XX"] = json!({"description":"empty"});
+    assert_eq!(generated(&responses).unwrap(), b"application/problem+json");
+    responses["2XX"]["content"] = json!({"text/plain":{}});
+    assert_eq!(
+        generated(&responses).unwrap(),
+        b"application/problem+json, text/plain"
+    );
+    // A malformed explicit success must not be restricted to the fallback type.
+    responses["2XX"]["content"] = json!({"bad key":{}});
+    responses["default"]["content"] = json!({"application/json":{}});
+    assert_eq!(generated(&responses), None);
+}
+
+#[test]
 fn limit_diagnostics_keep_the_configured_maximum() {
     use dynamic_openapi_client::diagnostics::{DiagnosticReason, LimitKind};
     let path = format!("/?a=1234567890&b={}", " ".repeat(12));

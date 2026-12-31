@@ -464,13 +464,30 @@ fn localhost_reaches_both_loopback_families_without_system_resolution() {
     runtime.block_on(async {
         let client = Client::new().unwrap();
         for bind in ["127.0.0.1:0", "[::1]:0"] {
-            let listener = match TcpListener::bind(bind).await {
-                Ok(listener) => listener,
-                Err(error) if bind == "[::1]:0" => {
-                    eprintln!("Skipping IPv6 localhost check: cannot bind {bind}: {error}");
-                    continue;
+            let mut collisions = 0;
+            let (listener, _guard) = loop {
+                let listener = match TcpListener::bind(bind).await {
+                    Ok(listener) => listener,
+                    Err(error) if bind == "[::1]:0" && collisions == 0 => {
+                        eprintln!("Skipping IPv6 localhost check: cannot bind {bind}: {error}");
+                        return;
+                    }
+                    Err(error) => panic!("cannot bind {bind}: {error}"),
+                };
+                let address = listener.local_addr().unwrap();
+                if address.is_ipv4() {
+                    break (listener, None);
                 }
-                Err(error) => panic!("cannot bind {bind}: {error}"),
+                // localhost tries IPv4 first. Keep the other family bound but
+                // not listening so an unrelated IPv4 peer cannot take this call.
+                let guard = tokio::net::TcpSocket::new_v4().unwrap();
+                match guard.bind(([127, 0, 0, 1], address.port()).into()) {
+                    Ok(()) => break (listener, Some(guard)),
+                    Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && collisions < 16 => {
+                        collisions += 1;
+                    }
+                    Err(e) => panic!("cannot reserve IPv4 for {address}: {e}"),
+                }
             };
             let host = format!("localhost:{}", listener.local_addr().unwrap().port());
             let server = serve_replies(
