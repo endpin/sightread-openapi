@@ -468,7 +468,7 @@ fn localhost_reaches_both_loopback_families_without_system_resolution() {
             let (listener, _guard) = loop {
                 let listener = match TcpListener::bind(bind).await {
                     Ok(listener) => listener,
-                    Err(error) if bind == "[::1]:0" => {
+                    Err(error) if bind == "[::1]:0" && collisions == 0 => {
                         eprintln!("Skipping IPv6 localhost check: cannot bind {bind}: {error}");
                         return;
                     }
