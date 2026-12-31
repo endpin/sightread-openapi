@@ -4660,6 +4660,8 @@ fn accept_header(
     let mut matched = false;
     let mut success_keys = false;
     let mut success_range = false;
+    let mut default_keys = false;
+    let mut default_range = false;
     let mut bytes = 0usize;
     let status_key = |status| response_for_status(responses, status).map(|(s, _)| s.as_str());
     for (status, response) in responses {
@@ -4667,10 +4669,13 @@ fn accept_header(
             continue;
         };
         let success = status.starts_with('2');
-        let covers_success = success
-            || selected.is_some()
-                && status == "default"
-                && (200..300).any(|n| status_key(n) == Some("default"));
+        // An exact status wins even if its response declares no content.
+        // A range or default can supply a choice only for a remaining status.
+        let covers_success = selected.is_some()
+            && match status.as_str() {
+                "2XX" | "default" => (200..300).any(|n| status_key(n) == Some(status.as_str())),
+                _ => success,
+            };
         let include = selected.is_none()
             || failures
                 .iter()
@@ -4678,6 +4683,7 @@ fn accept_header(
         // A content that is no object matches nothing, as a malformed key does.
         for (name, _) in content.members().into_iter().flatten() {
             success_keys |= success;
+            default_keys |= status == "default";
             let Ok(range) = operation.parse_key(name, true) else {
                 continue;
             };
@@ -4698,6 +4704,7 @@ fn accept_header(
                 continue;
             }
             success_range |= success;
+            default_range |= status == "default";
             if include && ranges.insert(range.to_string()) {
                 bytes = bytes.saturating_add(name.len() + 2);
                 if bytes > limits.document_bytes {
@@ -4722,7 +4729,14 @@ fn accept_header(
             return Err(Diagnostic::new(Code::InvalidMedia));
         }
         ranges.insert(media.to_string());
-    } else if success_keys && !success_range {
+    } else if (success_keys && !success_range)
+        || (!success_keys
+            && default_keys
+            && !default_range
+            && (200..300).any(|n| status_key(n) == Some("default")))
+    {
+        // Avoid advertising only an error representation. A usable default
+        // must not conceal malformed explicit success keys either.
         return Ok(None);
     }
     Ok(accept_field(ranges))
