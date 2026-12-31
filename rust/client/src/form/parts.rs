@@ -251,7 +251,7 @@ impl<'s> Positions<'s> {
         index: usize,
         name: &str,
         content: &ReadyValue<'a>,
-        format: Option<crate::ArrayFormat>,
+        format: Option<FieldFormat>,
         out: &mut Vec<Emission<'a>>,
         work: &mut Work<'_>,
     ) -> Result<(), Diagnostic> {
@@ -316,7 +316,7 @@ impl Named<'_> {
         &self,
         name: &str,
         entry: Option<&Value>,
-        format: Option<crate::ArrayFormat>,
+        format: Option<FieldFormat>,
         work: &mut Work<'_>,
         write: impl FnOnce(Rules<'_>, &mut Work<'_>) -> Result<(), Diagnostic>,
     ) -> Result<(), Diagnostic> {
@@ -336,11 +336,13 @@ impl Named<'_> {
             },
             None,
         )?;
-        match (format, styled) {
-            (Some(_), Some(config)) => check_format(&selection, config, edition, source, work)?,
+        let format = match (format, styled) {
+            (Some(choice), Some(config)) => {
+                checked_format(choice, &selection, config, edition, source, work)?
+            }
             (Some(_), None) => return Err(source.error(Code::InvalidSelection)),
-            (None, _) => {}
-        }
+            (None, _) => None,
+        };
         let transfer = transfer_header(entry, self.multipart, work)?;
         let rules = Rules {
             transfer: transfer.as_ref(),
@@ -356,7 +358,34 @@ impl Named<'_> {
             whole: false,
             nested: self.nested,
         };
-        write(rules, work)
+        write(rules, work).map_err(|error| {
+            if !self.nested
+                || !matches!(
+                    error.reason(),
+                    Some(DiagnosticReason::ArrayFormatRequired { .. })
+                )
+            {
+                return error;
+            }
+            // A different position of this array may permit different
+            // conventions. Collect evidence at the point of failure, with
+            // the same limits. A failed optional inspection cannot replace
+            // the original refusal or authorize a recommendation.
+            let formats = styled
+                .and_then(|config| {
+                    crate::array_format::inspect(
+                        work.graph,
+                        &selection,
+                        config,
+                        true,
+                        &mut work.facts,
+                    )
+                    .ok()
+                    .map(|offered| offered.formats)
+                })
+                .unwrap_or_default();
+            error.in_nested_form_field(formats)
+        })
     }
 }
 

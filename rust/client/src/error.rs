@@ -399,6 +399,7 @@ struct Details {
     need_fact: Option<crate::graph::NeedFact>,
     resource_need: Option<crate::graph::ResourceNeed>,
     query_form_credential: Option<bool>,
+    nested_form_formats: Option<&'static [crate::ArrayFormat]>,
 }
 #[derive(Clone)]
 struct Projection(std::sync::Arc<serde_json::Error>);
@@ -837,6 +838,21 @@ impl Diagnostic {
         self.details.get_or_insert_with(Default::default).context = Some(context);
         self
     }
+    /// For a missing array convention inside a named part, the formats
+    /// supported by the field at this position. An empty slice means that
+    /// no format could be established. When available, the form field
+    /// context identifies the enclosing field, even for identical names.
+    pub fn nested_form_formats(&self) -> Option<&[crate::ArrayFormat]> {
+        self.details.as_ref()?.nested_form_formats
+    }
+
+    pub(crate) fn in_nested_form_field(mut self, formats: &'static [crate::ArrayFormat]) -> Self {
+        self.details
+            .get_or_insert_with(Default::default)
+            .nested_form_formats = Some(formats);
+        self
+    }
+
     /// For a query-form error, whether the value came from a held credential.
     pub fn query_form_credential(&self) -> Option<bool> {
         self.details.as_ref()?.query_form_credential
@@ -923,7 +939,15 @@ impl fmt::Display for Diagnostic {
                 "supply a body that satisfies one of the listed branches without also satisfying a branch with a different representation"
             }
             (_, Some(DiagnosticReason::ArrayFormatRequired { .. })) => {
-                "choose brackets, indices, repeat or comma for this field"
+                match self.nested_form_formats() {
+                    Some([]) => {
+                        "the nested field cannot be written with an established array convention at this position"
+                    }
+                    Some(_) => {
+                        "choose a supported array convention for the nested field at this position"
+                    }
+                    None => "choose brackets, indices, repeat or comma for this field",
+                }
             }
             (_, Some(DiagnosticReason::Host(HostRefusal::Configuration))) => {
                 "native client construction failed; check additional TLS trust certificates and host TLS availability"

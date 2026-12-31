@@ -2328,6 +2328,20 @@ impl Operation {
             })
             .map_err(|e| e.bind_graph(&self.store))
     }
+    /// A selected whole-query declaration. No unrelated format inspection
+    /// is needed for the fields inside this one.
+    pub(crate) fn query_form_declaration(
+        &self,
+        name: &str,
+        cancellation: &crate::Cancellation,
+    ) -> Result<Box<MediaDeclaration>, Diagnostic> {
+        self.compiled(cancellation)?
+            .parameters
+            .iter()
+            .find(|p| p.location() == ParameterLocation::QueryString && p.name() == name)
+            .and_then(|p| p.query_form.clone())
+            .ok_or_else(|| self.value().error(Code::InvalidSelection))
+    }
     fn parameter_declarations(
         &self,
         fixed_names: &HashSet<String>,

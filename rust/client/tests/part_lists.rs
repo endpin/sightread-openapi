@@ -834,3 +834,321 @@ fn schemas_without_a_type_in_common_refuse_a_part_at_any_position() {
         );
     }
 }
+
+#[test]
+fn inspect_nested_url_formats_before_any_request() {
+    use dynamic_openapi_client::Cancellation;
+    let encoding = json!({"o":{"contentType":FORM, "encoding":{
+        "c":{"style":"deepObject"},"v":{"contentType":"text/plain"},"x":{"style":"form"}}}});
+    let entry = json!({"$ref":"#/components/schemas/Inner"});
+    let schema = |prop| json!({"type":"object","properties":{"o":prop}});
+    let spec = json!({
+        "openapi":"3.2.1",
+        "components":{"schemas":{"Inner":{"type":"object","properties":{
+            "c":{"allOf":[{"type":"object","properties":{"tags":{"type":"array","items":{"type":"string"}}}}]},
+            "x":{"type":"integer"}
+        }}}},
+        "paths":{"/":{"post":{"operationId":"inspect",
+            "requestBody":{"content":{(FORM):{"encoding":encoding,"schema":schema(entry.clone())}}},
+            "parameters":[{"name":"q","in":"querystring","content":{(FORM):{
+                "encoding":encoding,"schema":schema(json!({"type":"array","items":entry}))
+            }}}]
+        }}}
+    });
+    let document = Document::parse(spec.to_string(), None, Limits::default()).unwrap();
+    let op = document.operation_id("inspect").unwrap();
+    let cancel = Cancellation::default();
+    for all in [
+        op.nested_body_url_formats(FORM, &cancel).unwrap(),
+        op.nested_querystring_url_formats("q", &cancel).unwrap(),
+    ] {
+        let inner = &all["o"];
+        assert!(inner["c"].required);
+        assert!(inner["c"].formats.contains(&ArrayFormat::Brackets));
+        assert!(!inner.contains_key("v"));
+        assert!(inner["x"].formats.is_empty());
+    }
+    cancel.cancel();
+    assert_eq!(
+        op.nested_body_url_formats(FORM, &cancel)
+            .unwrap_err()
+            .code(),
+        Code::Cancelled
+    );
+    assert_eq!(
+        op.nested_querystring_url_formats("q", &cancel)
+            .unwrap_err()
+            .code(),
+        Code::Cancelled
+    );
+}
+
+#[test]
+fn inspect_nested_url_formats_at_each_array_position() {
+    let inner = json!({"type":"object","properties":{
+        "tags":{"type":"object","properties":{"groups":{"type":"array","items":{"type":"object"}}}}
+    }});
+    let ordinary = json!({"type":"object","properties":{"tags":{"type":"string"}}});
+    for array in [
+        json!({"type":"array", "prefixItems":[inner], "items":false}),
+        json!({"type":"array", "prefixItems":[ordinary], "items":inner}),
+        json!({"type":"array", "allOf":[
+            {"prefixItems":[ordinary],"items":inner},
+            {"prefixItems":[{},{}],"items":false}
+        ]}),
+    ] {
+        let spec = json!({
+            "openapi":"3.2.1",
+            "paths":{"/":{"post":{"operationId":"inspect",
+                "requestBody":{"content":{(FORM):{
+                    "encoding":{"o":{"contentType":FORM,"encoding":{"tags":{"style":"deepObject"}}}},
+                    "schema":{"type":"object","properties":{"o":array}}
+                }}}
+            }}}
+        });
+        let document = Document::parse(spec.to_string(), None, Limits::default()).unwrap();
+        let op = document.operation_id("inspect").unwrap();
+        let facts = op
+            .nested_body_url_formats(FORM, &dynamic_openapi_client::Cancellation::default())
+            .unwrap();
+        let tags = &facts["o"]["tags"];
+        assert!(tags.required, "{array}");
+        assert!(tags.formats.contains(&ArrayFormat::Brackets));
+        assert!(!tags.formats.contains(&ArrayFormat::Repeat));
+    }
+}
+
+#[test]
+fn a_shared_format_can_be_unused_at_one_array_position() {
+    let text = json!({"type":"object","properties":{
+        "c":{"type":"object","properties":{"x":{"type":"string"}}}
+    }});
+    let collection = json!({"type":"object","properties":{
+        "c":{"type":"object","properties":{"tags":{"type":"array","items":{"type":"string"}}}}
+    }});
+    let doc = json!({(FORM): {
+        "schema":{"type":"object","properties":{
+            "o":{"type":"array","prefixItems":[text],"items":collection}
+        }},
+        "encoding":{"o":{"contentType":FORM,"encoding":{"c":{"style":"deepObject"}}}}
+    }});
+    let pair = |first: FormField<'static>| {
+        let fields = FormField::owned_parts(
+            "o",
+            vec![
+                Part::form_fields(vec![first]),
+                Part::form_fields(vec![
+                    field("c", json!({"tags":["a","b"]}))
+                        .array_format_if_needed(ArrayFormat::Brackets),
+                ]),
+            ],
+        )
+        .named_properties();
+        send(doc.clone(), |r| r.form_fields([fields]))
+    };
+    let plain = || field("c", json!({"x":"keep"}));
+    let expected =
+        "o=c%255Bx%255D%3Dkeep&o=c%255Btags%255D%255B%255D%3Da%26c%255Btags%255D%255B%255D%3Db";
+    assert_eq!(pair(plain()).unwrap().1, expected);
+    assert_eq!(
+        pair(plain().array_format_if_needed(ArrayFormat::Brackets))
+            .unwrap()
+            .1,
+        expected
+    );
+    assert_eq!(
+        pair(plain().array_format(ArrayFormat::Brackets))
+            .unwrap_err()
+            .code(),
+        Code::InvalidSelection
+    );
+    assert!(
+        pair(
+            plain()
+                .array_format_if_needed(ArrayFormat::Brackets)
+                .array_format(ArrayFormat::Indices)
+        )
+        .is_err()
+    );
+    // The first declaration offers no format. A value that would need one
+    // must not inherit the second position's format anyway.
+    assert!(
+        pair(field("c", json!({"x":["a"]})).array_format_if_needed(ArrayFormat::Brackets)).is_err()
+    );
+    let media = json!({(FORM):{"encoding":{"c":{"contentType":"application/json"}}}});
+    assert_eq!(
+        send(media, |r| r.form_fields([
+            plain().array_format_if_needed(ArrayFormat::Indices)
+        ]))
+        .unwrap_err()
+        .code(),
+        Code::InvalidSelection
+    );
+}
+
+#[test]
+fn nested_inspection_keeps_the_readable_names_when_a_sibling_is_broken() {
+    let tags =
+        json!({"type":"object","properties":{"xs":{"type":"array","items":{"type":"object"}}}});
+    let missing = json!({"$ref":"#/components/schemas/Absent"});
+    for media in [FORM, "multipart/form-data"] {
+        let nested = json!({"contentType":FORM,"encoding":{
+            "c":{"style":"deepObject"}, "bad":{"style":"deepObject"}
+        }});
+        let spec = json!({
+            "openapi":"3.2.1",
+            "paths":{"/":{"post":{"operationId":"inspect",
+                "requestBody":{"content":{(media):{
+                    "encoding":{"o":nested,"z":nested},
+                    "schema":{"type":"object","properties":{
+                        "o":{"type":"object","properties":{"c":tags,"bad":missing}},
+                        "z":missing
+                    }}
+                }}}
+            }}}
+        });
+        let document = Document::parse(spec.to_string(), None, Limits::default()).unwrap();
+        let op = document.operation_id("inspect").unwrap();
+        let stop = dynamic_openapi_client::Cancellation::default();
+        assert!(op.nested_body_url_formats(media, &stop).is_err());
+        let mut errors = Vec::new();
+        let read = op
+            .inspect_nested_body_url_formats(media, &stop, |outer, inner, cause| {
+                errors.push((outer.to_owned(), inner.map(str::to_owned), cause.code()));
+                Ok(())
+            })
+            .unwrap();
+        assert!(read["o"]["c"].required);
+        assert!(read["o"]["c"].formats.contains(&ArrayFormat::Brackets));
+        assert!(!read["o"]["c"].formats.contains(&ArrayFormat::Repeat));
+        assert!(
+            errors
+                .iter()
+                .any(|(outer, inner, _)| outer == "o" && inner.as_deref() == Some("bad")),
+            "{errors:?}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|(outer, inner, _)| outer == "z" && inner.is_none()),
+            "{errors:?}"
+        );
+    }
+}
+
+#[test]
+fn a_shared_format_outside_the_offered_set_never_prepares() {
+    let content = json!({(FORM):{
+        "schema":{"type":"object","properties":{
+            "c":{"type":"object","properties":{
+                "items":{"type":"array","items":{"type":"object"}},"x":{"type":"string"}
+            }}
+        }},
+        "encoding":{"c":{"style":"deepObject"}}
+    }});
+    for choice in [ArrayFormat::Repeat, ArrayFormat::Comma] {
+        let given = || field("c", json!({"x":"keep"}));
+        let strict = send(content.clone(), |r| {
+            r.form_fields([given().array_format(choice)])
+        });
+        // The per-position method can encode this actual shallow value.
+        // Only the shared method requires membership in the offered set.
+        assert_eq!(strict.unwrap().1, "c%5Bx%5D=keep");
+        let result = send(content.clone(), |r| {
+            r.form_fields([given().array_format_if_needed(choice)])
+        });
+        assert_eq!(result.unwrap_err().code(), Code::InvalidSelection);
+    }
+}
+
+#[test]
+fn failing_an_inspection_callback_stops_on_the_first_report() {
+    let missing = json!({"$ref":"#/components/schemas/Absent"});
+    for property in [
+        json!({"type":"array", "prefixItems":[missing]}),
+        json!({"type":"object", "properties":{"c":missing}}),
+    ] {
+        let spec = json!({
+            "openapi":"3.2.1",
+            "paths":{"/":{"post":{"operationId":"inspect",
+                "requestBody":{"content":{(FORM):{
+                    "encoding":{"o":{"contentType":FORM,"encoding":{"c":{"style":"deepObject"}}}},
+                    "schema":{"type":"object","properties":{"o":property}}
+                }}}
+            }}}
+        });
+        let document = Document::parse(spec.to_string(), None, Limits::default()).unwrap();
+        let op = document.operation_id("inspect").unwrap();
+        let mut reports = 0;
+        let refusal = op.inspect_nested_body_url_formats(
+            FORM,
+            &dynamic_openapi_client::Cancellation::default(),
+            |_, _, error| {
+                reports += 1;
+                Err(error)
+            },
+        );
+        assert!(refusal.is_err());
+        assert_eq!(reports, 1);
+    }
+}
+
+#[test]
+fn last_issue_checks_cancellation_without_replacing_a_callback_error() {
+    let spec = json!({
+        "openapi":"3.2.1",
+        "paths":{"/":{"post":{"operationId":"inspect",
+            "requestBody":{"content":{(FORM):{
+                "encoding":{"o":{"contentType":FORM,"encoding":{"c":{"style":"deepObject"}}}},
+                "schema":{"type":"object","properties":{"o":{"$ref":"#/components/schemas/Absent"}}}
+            }}}
+        }}}
+    });
+    let document = Document::parse(spec.to_string(), None, Limits::default()).unwrap();
+    let op = document.operation_id("inspect").unwrap();
+    for reject in [false, true] {
+        let stop = dynamic_openapi_client::Cancellation::default();
+        let mut count = 0;
+        let result = op.inspect_nested_body_url_formats(FORM, &stop, |outer, inner, error| {
+            count += 1;
+            assert_eq!((outer, inner), ("o", None));
+            stop.cancel();
+            if reject { Err(error) } else { Ok(()) }
+        });
+        assert_eq!(count, 1);
+        assert_eq!(
+            result.err().unwrap().code(),
+            if reject {
+                Code::MissingReference
+            } else {
+                Code::Cancelled
+            }
+        );
+    }
+}
+
+#[test]
+fn an_invalid_inner_type_still_yields_an_open_hint_without_an_issue() {
+    let spec = json!({
+        "openapi":"3.2.1",
+        "paths":{"/":{"post":{"operationId":"inspect",
+            "requestBody":{"content":{(FORM):{
+                "encoding":{"o":{"contentType":FORM,"encoding":{"c":{"style":"deepObject"}}}},
+                "schema":{"type":"object","properties":{"o":{
+                    "type":"object","properties":{"c":{"type":"bogus"}}
+                }}}
+            }}}
+        }}}
+    });
+    let document = Document::parse(spec.to_string(), None, Limits::default()).unwrap();
+    let op = document.operation_id("inspect").unwrap();
+    let stop = dynamic_openapi_client::Cancellation::default();
+    let hints = op
+        .inspect_nested_body_url_formats(FORM, &stop, |_, _, error| {
+            panic!("Unexpected report {error:?}")
+        })
+        .unwrap();
+    let field = &hints["o"]["c"];
+    assert!(!field.required);
+    assert!(field.formats.contains(&ArrayFormat::Brackets));
+}
