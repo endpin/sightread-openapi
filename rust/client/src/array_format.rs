@@ -391,13 +391,34 @@ pub(crate) fn inspect(
     per_item: bool,
     work: &mut crate::schema_facts::FactWork<'_>,
 ) -> Result<ArrayFormats, Diagnostic> {
+    inspect_alternatives(
+        graph,
+        std::iter::once(roots.0.clone()),
+        cfg,
+        per_item,
+        work,
+        Err,
+    )
+}
+
+pub(crate) fn inspect_alternatives(
+    graph: &crate::graph::Graph,
+    roots: impl IntoIterator<Item = Vec<crate::graph::NodeKey>>,
+    cfg: Config,
+    per_item: bool,
+    work: &mut crate::schema_facts::FactWork<'_>,
+    mut issue: impl FnMut(Diagnostic) -> Result<(), Diagnostic>,
+) -> Result<ArrayFormats, Diagnostic> {
     use crate::{
         graph::key,
         schema_facts::{FactQuery, FactValue, SchemaSelection, SchemaType, composition},
     };
     use std::collections::{BTreeMap, HashSet};
     let mut visited = HashSet::new();
-    let mut pending = vec![(roots.0.clone(), 0u8, false, false)];
+    let mut pending: Vec<_> = roots
+        .into_iter()
+        .map(|root| (root, 0u8, false, false))
+        .collect();
     let mut open = false;
     let mut required = false;
     let mut indexed = false;
@@ -525,7 +546,8 @@ pub(crate) fn inspect(
             {
                 open = true;
             }
-            other => other?,
+            Err(error) => issue(error)?,
+            Ok(()) => {}
         }
         if impossible {
             return Ok(ArrayFormats {

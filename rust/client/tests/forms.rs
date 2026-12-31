@@ -1775,3 +1775,47 @@ fn nested_long_names_respect_the_emitted_metadata_budget() {
 
     assert_eq!(limit_kind(&d), LimitKind::FormMetadataBytes);
 }
+
+#[test]
+fn nested_array_diagnostic_keeps_the_current_position_and_its_formats() {
+    let open = json!({"type":"object","properties":{"c":{"type":"object"}}});
+    let shallow = json!({"type":"object","properties":{"c":{"type":"object","properties":{"x":{"type":"string"}}}}});
+    for (first, second, allows) in [(&open, &shallow, false), (&shallow, &open, true)] {
+        let doc = document(
+            "3.2.1",
+            "multipart/form-data",
+            json!({"c":{"type":"array","prefixItems":[first,second],"items":false}}),
+            json!({"c":{"contentType":"application/x-www-form-urlencoded","encoding":{"c":{"style":"deepObject"}}}}),
+            Limits::default(),
+        );
+        let error = doc
+            .operation_id("send")
+            .unwrap()
+            .request()
+            .form_fields([FormField::value(
+                "c",
+                &json!([{"c":{"x":"ok"}},{"c":{"tags":["x"]}}]),
+                Limits::default(),
+            )
+            .unwrap()
+            .named_properties()])
+            .prepare()
+            .unwrap_err();
+        assert!(
+            matches!(error.context(), Some(DiagnosticContext::FormField{ name, item:Some(1),.. }) if name=="c"),
+            "{error:?}"
+        );
+        assert!(
+            matches!(error.reason(), Some(DiagnosticReason::ArrayFormatRequired{field}) if field=="c"),
+            "{error:?}"
+        );
+        assert_eq!(
+            error
+                .nested_form_formats()
+                .unwrap()
+                .contains(&ArrayFormat::Brackets),
+            allows
+        );
+        assert!(!error.to_string().contains("repeat or comma"));
+    }
+}

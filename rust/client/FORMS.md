@@ -66,6 +66,18 @@ part needs a media type, a header or an array format. A field of a URL-encoded f
 whole query holds a URL-encoded form in the same way, encoded again as one value. One level
 nests, and every level shares the limits below. Nested content gets no made-up file name.
 
+For a 3.2 URL-encoded form, `Operation::nested_body_url_formats` takes the outer
+media type and `Operation::nested_querystring_url_formats` takes the whole-query
+parameter name. Both take a cancellation token and report array format choices
+by outer and inner field name. For example, look up `formats["o"]["c"]` to inspect
+the convention for arrays inside a styled object `c` in the form `o`. The result
+applies if `o` uses the nested URL representation. The caller selects the media
+and supplies a convention for one position with `FormField::array_format`.
+This requires an offer at that position. A shallow value can still encode
+without using the supplied convention. To share a choice across positions,
+use `FormField::array_format_if_needed`. It leaves positions without an offer
+alone and rejects a choice outside any nonempty set offered there.
+
 ## Edition interpretation
 
 The client applies the latest published clarification in each supported minor

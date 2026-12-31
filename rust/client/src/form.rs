@@ -267,12 +267,20 @@ impl fmt::Debug for FormValue<'_> {
         f.write_str("FormValue([redacted])")
     }
 }
+/// Strict choices apply to one declaration. A shared choice can also be
+/// attached to positions at which the schema offers no convention.
+#[derive(Clone, Copy)]
+struct FieldFormat {
+    value: crate::ArrayFormat,
+    if_needed: bool,
+}
+
 /// One unique logical field in a form, preserving caller order.
 #[derive(Clone)]
 pub struct FormField<'a> {
     named_properties: bool,
     duplicate_format: bool,
-    format: Option<crate::ArrayFormat>,
+    format: Option<FieldFormat>,
     pub(crate) name: Cow<'a, str>,
     value: FormValue<'a>,
 }
@@ -287,7 +295,25 @@ impl<'a> FormField<'a> {
     /// Choose a convention for a value outside the declared style's table.
     pub fn array_format(mut self, format: crate::ArrayFormat) -> Self {
         self.duplicate_format |= self.format.is_some();
-        self.format = Some(format);
+        self.format = Some(FieldFormat {
+            value: format,
+            if_needed: false,
+        });
+        self
+    }
+
+    /// A convention shared across differently shaped occurrences of a
+    /// styled field. At a position whose schema offers no array format,
+    /// use the ordinary style alone. An actual value that needs a format
+    /// there still fails. Supplying two choices, or one for a media field,
+    /// remains an error. Use [Self::array_format] to require the declaration
+    /// at this position to offer a choice.
+    pub fn array_format_if_needed(mut self, format: crate::ArrayFormat) -> Self {
+        self.duplicate_format |= self.format.is_some();
+        self.format = Some(FieldFormat {
+            value: format,
+            if_needed: true,
+        });
         self
     }
     /// Construct a reusable checked logical value. Builder aggregate limits still apply.
@@ -543,7 +569,7 @@ impl Payload<'_> {
 #[derive(Clone)]
 pub(crate) struct ReadyField<'a> {
     named_properties: bool,
-    format: Option<crate::ArrayFormat>,
+    format: Option<FieldFormat>,
     pub(crate) name: Cow<'a, str>,
     content: ReadyValue<'a>,
 }
@@ -1066,12 +1092,13 @@ pub(crate) fn encode<'a>(
             } else {
                 None
             };
-            if field.format.is_some()
-                && let Some(config) = styled
-            {
-                let selection = selection.as_ref().expect("styled selection");
-                check_format(selection, config, edition, &media.authored, work)?;
-            }
+            let format = match (field.format, styled) {
+                (Some(choice), Some(config)) => {
+                    let selection = selection.as_ref().expect("styled selection");
+                    checked_format(choice, selection, config, edition, &media.authored, work)?
+                }
+                _ => None,
+            };
             let source = encoding
                 .as_ref()
                 .or(schema.as_ref())
@@ -1080,7 +1107,7 @@ pub(crate) fn encode<'a>(
             let rules = Rules {
                 transfer: transfer.as_ref(),
                 styled,
-                format: field.format,
+                format,
                 schema: schema.as_ref(),
                 selection: selection.as_ref(),
                 encoding: encoding.as_ref(),
@@ -1098,21 +1125,30 @@ pub(crate) fn encode<'a>(
     }
     finish(out, selected, multipart, work)
 }
-/// Refuse an array format that the declared style and schemas do not offer.
-fn check_format(
+/// A position may have no need for a convention shared with other
+/// positions. Never forward it to the writer at such a position.
+fn checked_format(
+    choice: FieldFormat,
     selection: &SchemaSelection,
     config: crate::style::Config,
     edition: Edition,
     source: &Value,
     work: &mut Work<'_>,
-) -> Result<(), Diagnostic> {
+) -> Result<Option<crate::ArrayFormat>, Diagnostic> {
     let edition32 = edition == Edition::OpenApi32;
     let offered =
         crate::array_format::inspect(work.graph, selection, config, edition32, &mut work.facts)?;
     if offered.formats.is_empty() {
+        return if choice.if_needed {
+            Ok(None)
+        } else {
+            Err(source.error(Code::InvalidSelection))
+        };
+    }
+    if choice.if_needed && !offered.formats.contains(&choice.value) {
         return Err(source.error(Code::InvalidSelection));
     }
-    Ok(())
+    Ok(Some(choice.value))
 }
 /// Form data gives a part no header of its own (RFC 7578 §4.8), and a URL-encoded field has no
 /// place for one. Checked before a value that gives no part is left out.
@@ -1136,7 +1172,10 @@ fn plan_content<'a>(
 ) -> Result<(), (Diagnostic, Option<usize>)> {
     refuse_headers(content, rules.source).map_err(|e| (e, None))?;
     let parts = match content {
-        ReadyValue::One(part) => return plan(name, part, rules, out, work).map_err(|e| (e, None)),
+        ReadyValue::One(part) => {
+            let mut item = None;
+            return plan(name, part, rules, out, work, &mut item).map_err(|e| (e, item));
+        }
         ReadyValue::Many(parts) => parts,
     };
     let edition = rules.edition;
@@ -1265,6 +1304,7 @@ fn plan<'a>(
     rules: Rules<'_>,
     out: &mut Vec<Emission<'a>>,
     work: &mut Work<'_>,
+    failed_item: &mut Option<usize>,
 ) -> Result<(), Diagnostic> {
     let Rules {
         schema,
@@ -1389,6 +1429,9 @@ fn plan<'a>(
                         work,
                     )
                     .map_err(|error| {
+                        if error.nested_form_formats().is_some() {
+                            *failed_item = Some(index);
+                        }
                         if styled.is_some()
                             && edition == Edition::OpenApi32
                             && matches!(

@@ -542,6 +542,9 @@ fn formats(
     }
     Ok(names)
 }
+type NestedFormats =
+    std::collections::BTreeMap<String, std::collections::BTreeMap<String, crate::ArrayFormats>>;
+
 impl Operation {
     fn select_form_media(
         &self,
@@ -594,6 +597,276 @@ impl Operation {
             &mut FactWork::new(&self.store.limits, &crate::Cancellation::default()),
         )
     }
+    /// Inspect the styled fields inside named URL forms of a 3.2 URL-encoded or multipart/form-data body.
+    /// Keys are outer and inner field names. Results describe the inner URL writer
+    /// if selected. They do not choose a media type or validate an instance.
+    pub fn nested_body_url_formats(
+        &self,
+        media_type: &str,
+        cancellation: &crate::Cancellation,
+    ) -> Result<NestedFormats, Diagnostic> {
+        self.inspect_nested_body_url_formats(media_type, cancellation, |_, _, error| Err(error))
+    }
+
+    /// Inspect named nested URL forms in URL-encoded and multipart/form-data
+    /// bodies. Failures of named reads report the outer name and, where
+    /// applicable, the inner name. Return Ok to continue with siblings or
+    /// Err to stop. Limits and cancellation stop the read.
+    ///
+    /// These are format hints, not a declaration validator. As in the other
+    /// array-format hints, inner shape inspection treats InvalidDeclaration,
+    /// UnsupportedSchema, WrongReferenceKind and ResourceUnavailable as open
+    /// shapes without reporting an issue. No value is prepared.
+    pub fn inspect_nested_body_url_formats(
+        &self,
+        media_type: &str,
+        cancellation: &crate::Cancellation,
+        mut issue: impl FnMut(&str, Option<&str>, Diagnostic) -> Result<(), Diagnostic>,
+    ) -> Result<NestedFormats, Diagnostic> {
+        crate::schema::checkpoint(cancellation)?;
+        let mut work = DescriptorWork::with_cancellation(&self.store.limits, cancellation);
+        let selected = self.parse_key(media_type, false)?;
+        if !matches!(
+            selected.essence.as_str(),
+            "application/x-www-form-urlencoded" | "multipart/form-data"
+        ) {
+            return Err(self.value().error(Code::UnsupportedMedia));
+        }
+        let body = self
+            .body_description(&mut work)?
+            .ok_or_else(|| self.value().error(Code::InvalidSelection))?;
+        let media = self.select_form_media(body, media_type, &selected, &mut work)?;
+        self.nested_url_formats(
+            &media,
+            selected.essence == "multipart/form-data",
+            cancellation,
+            &mut issue,
+        )
+        .map_err(|e| e.bind_graph(&self.store))
+    }
+
+    /// Inspect the styled fields inside named URL forms of a 3.2 whole query.
+    /// The same keys and selection rules as [Self::nested_body_url_formats] apply.
+    pub fn nested_querystring_url_formats(
+        &self,
+        parameter: &str,
+        cancellation: &crate::Cancellation,
+    ) -> Result<NestedFormats, Diagnostic> {
+        self.inspect_nested_querystring_url_formats(parameter, cancellation, |_, _, error| {
+            Err(error)
+        })
+    }
+
+    /// Inspect named nested URL fields of a whole query. The issue
+    /// callback follows [Self::inspect_nested_body_url_formats].
+    pub fn inspect_nested_querystring_url_formats(
+        &self,
+        parameter: &str,
+        cancellation: &crate::Cancellation,
+        mut issue: impl FnMut(&str, Option<&str>, Diagnostic) -> Result<(), Diagnostic>,
+    ) -> Result<NestedFormats, Diagnostic> {
+        self.query_form_declaration(parameter, cancellation)
+            .and_then(|media| self.nested_url_formats(&media, false, cancellation, &mut issue))
+            .map_err(|e| e.bind_graph(&self.store))
+    }
+
+    fn nested_url_formats(
+        &self,
+        media: &MediaDeclaration,
+        multipart: bool,
+        cancellation: &crate::Cancellation,
+        issue: &mut impl FnMut(&str, Option<&str>, Diagnostic) -> Result<(), Diagnostic>,
+    ) -> Result<NestedFormats, Diagnostic> {
+        use crate::form::composition::{Writing, property};
+        use crate::schema_facts::composition;
+        use std::collections::BTreeMap;
+        let edition = self.store.edition.clone()?;
+        if edition != Edition::OpenApi32 {
+            return Err(media.authored.error(Code::InvalidSelection));
+        }
+        let graph = &self.store.graph;
+        let mut facts = FactWork::new(&self.store.limits, cancellation);
+        let mut result = BTreeMap::new();
+        for (name, outer) in media
+            .encoding
+            .as_ref()
+            .and_then(Value::members)
+            .into_iter()
+            .flatten()
+        {
+            facts.charge(1 + name.len(), &outer)?;
+            let Some(entries) = outer.get("encoding") else {
+                continue;
+            };
+            // A callback error can propagate through the item or field
+            // walk to the surrounding declaration. Never offer it again.
+            let mut stopped = false;
+            let mut unread = |inner: Option<&str>, error: Diagnostic| {
+                if stopped || matches!(error.code(), Code::Limit | Code::Cancelled) {
+                    return Err(error);
+                }
+                let result = issue(name, inner, error.bind_graph(&self.store))
+                    .and_then(|()| crate::schema::checkpoint(cancellation));
+                stopped = result.is_err();
+                result
+            };
+            let forms = (|| {
+                if crate::form::style(Some(&outer), edition, multipart)?.is_some() {
+                    return Ok(None);
+                }
+                let roots = property(
+                    graph,
+                    &root_selection(media),
+                    name,
+                    &mut facts,
+                    &media.authored,
+                    Writing {
+                        styled: false,
+                        encoding: Some(&outer),
+                    },
+                    None,
+                )?;
+                // A named outer array contributes one form per item. An object
+                // contributes the form itself. Keep alternatives separate.
+                let mut forms = Vec::new();
+                composition::each(graph, &roots, &mut facts, |nodes, facts| {
+                    let Ok((types, _)) =
+                        composition::possible(graph, nodes, FactQuery::Types, facts, &outer)?
+                    else {
+                        return Ok(());
+                    };
+                    let accepts = |ty| {
+                        types.is_none()
+                            || matches!(&types, Some(FactValue::Types(ts)) if ts.contains(&ty))
+                    };
+                    if accepts(SchemaType::Object) {
+                        forms.push(SchemaSelection::of(nodes.to_vec()));
+                    }
+                    if accepts(SchemaType::Array) {
+                        // A shorter prefix falls back to *its own* items.
+                        // Reuse the writer's positional lookup, once per
+                        // prefix position plus the common tail, never per
+                        // value or across the Cartesian product of lists.
+                        let mut count = 0;
+                        let mut lists = Vec::new();
+                        for &node in nodes {
+                            let schema = graph.value(node);
+                            facts.charge(1, &schema)?;
+                            if let Some(prefix) = schema.get("prefixItems") {
+                                let entries = prefix
+                                    .elements()
+                                    .ok_or_else(|| prefix.error(Code::InvalidDeclaration))?;
+                                count = count.max(entries.len());
+                            } else if schema.get("items").is_none() {
+                                continue;
+                            }
+                            lists.push(schema);
+                        }
+                        let cost = 1 + lists.len();
+                        let positions = ItemSchemas::Positional(lists);
+                        for at in 0..=count {
+                            facts.charge(cost, &outer)?;
+                            let selection = positions.at(at);
+                            if selection.0.is_empty() && accepts(SchemaType::Object) {
+                                continue;
+                            }
+                            // Exclude e.g. items:false following a finite prefix.
+                            if let Err(error) = composition::each(
+                                graph,
+                                &selection,
+                                facts,
+                                |item, facts| {
+                                    if let Ok((types, _)) = composition::possible(
+                                        graph,
+                                        item,
+                                        FactQuery::Types,
+                                        facts,
+                                        &outer,
+                                    )? && (types.is_none()
+                                        || matches!(types, Some(FactValue::Types(ts)) if ts.contains(&SchemaType::Object)))
+                                    {
+                                        forms.push(SchemaSelection::of(item.to_vec()));
+                                    }
+                                    Ok(())
+                                },
+                            ) {
+                                // The writer selects item schemas at their own
+                                // positions. A failed read here does not erase
+                                // the declarations at the other positions.
+                                unread(None, error)?;
+                            }
+                        }
+                    }
+                    Ok(())
+                })?;
+                if entries.members().is_none() {
+                    return Err(entries.error(Code::InvalidDeclaration));
+                }
+                Ok(Some(forms))
+            })();
+            let forms = match forms {
+                Ok(Some(forms)) => forms,
+                Ok(None) => continue,
+                Err(error) => {
+                    unread(None, error)?;
+                    continue;
+                }
+            };
+            let mut fields = BTreeMap::new();
+            for (inner, entry) in entries
+                .members()
+                .ok_or_else(|| entries.error(Code::InvalidDeclaration))?
+            {
+                facts.charge(1 + inner.len(), &entry)?;
+                let inspection = (|| {
+                    let Some(cfg) = crate::form::style(Some(&entry), edition, false)? else {
+                        return Ok(None);
+                    };
+                    let mut selections = Vec::new();
+                    for roots in &forms {
+                        facts.charge(1, &entry)?;
+                        let selection = property(
+                            graph,
+                            roots,
+                            inner,
+                            &mut facts,
+                            &outer,
+                            Writing {
+                                styled: true,
+                                encoding: Some(&entry),
+                            },
+                            None,
+                        );
+                        match selection {
+                            Ok(read) => selections.push(read.0),
+                            Err(error) => unread(Some(inner), error)?,
+                        }
+                    }
+                    let formats = crate::array_format::inspect_alternatives(
+                        graph,
+                        selections,
+                        cfg,
+                        true,
+                        &mut facts,
+                        |error| unread(Some(inner), error),
+                    )?;
+                    Ok(Some(formats))
+                })();
+                match inspection {
+                    Ok(Some(formats)) => {
+                        fields.insert(inner.to_owned(), formats);
+                    }
+                    Ok(None) => {}
+                    Err(error) => unread(Some(inner), error)?,
+                }
+            }
+            if !fields.is_empty() {
+                result.insert(name.to_owned(), fields);
+            }
+        }
+        Ok(result)
+    }
+
     fn field_array_formats(
         &self,
         media: &MediaDeclaration,
