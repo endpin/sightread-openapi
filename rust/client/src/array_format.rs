@@ -449,7 +449,13 @@ pub(crate) fn inspect_alternatives(
             {
                 return Ok(());
             }
-            let (types, _) = composition::local(graph, reading, FactQuery::Types, work, &source)?;
+            // A contradictory alternative cannot supply a shape. Continue to the
+            // next reading so the order of alternatives cannot hide a valid one.
+            let Ok((types, _)) =
+                composition::possible(graph, reading, FactQuery::Types, work, &source)?
+            else {
+                return Ok(());
+            };
             let accepts = |ty| matches!(&types,Some(FactValue::Types(ts)) if ts.contains(&ty));
             let mut props = BTreeMap::<String, Vec<_>>::new();
             let mut extra = Vec::new();

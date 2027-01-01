@@ -181,6 +181,9 @@ fn a_collection_is_not_always_a_root_array() {
     let t = json!({"type":"array","items":{"type":"string"}});
     for (schema, expected) in [
         (t.clone(), true),
+        (json!({"type":"array","anyOf":[{},{"type":"string"}]}), true),
+        (json!({"type":"array","anyOf":[{"type":"string"},{}]}), true),
+        (json!({"type":"array","allOf":[{"type":"string"}]}), false),
         (json!({"allOf":[t]}), true),
         (json!({"anyOf":[t,{"type":"string"}]}), true),
         (json!({"oneOf":[{"type":"string"},t]}), true),
