@@ -175,3 +175,24 @@ fn deep_object_takes_only_an_object_in_openapi_32() {
         );
     }
 }
+
+#[test]
+fn a_collection_is_not_always_a_root_array() {
+    let t = json!({"type":"array","items":{"type":"string"}});
+    for (schema, expected) in [
+        (t.clone(), true),
+        (json!({"allOf":[t]}), true),
+        (json!({"anyOf":[t,{"type":"string"}]}), true),
+        (json!({"oneOf":[{"type":"string"},t]}), true),
+        (json!({"type":"object","properties":{"nested":t}}), false),
+        (json!({"type":"string"}), false),
+        (json!({}), false),
+    ] {
+        let op = operation(
+            "/",
+            json!({"parameters":[{"in":"query","name":"q","schema":schema}]}),
+        );
+        let formats = op.parameters().unwrap()[0].array_formats;
+        assert_eq!(formats.root_array, expected, "{schema:?}");
+    }
+}
