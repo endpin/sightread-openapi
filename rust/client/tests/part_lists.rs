@@ -920,61 +920,83 @@ fn inspect_nested_url_formats_at_each_array_position() {
 
 #[test]
 fn a_shared_format_can_be_unused_at_one_array_position() {
-    let text = json!({"type":"object","properties":{
-        "c":{"type":"object","properties":{"x":{"type":"string"}}}
-    }});
-    let collection = json!({"type":"object","properties":{
-        "c":{"type":"object","properties":{"tags":{"type":"array","items":{"type":"string"}}}}
-    }});
-    let doc = json!({(FORM): {
-        "schema":{"type":"object","properties":{
-            "o":{"type":"array","prefixItems":[text],"items":collection}
-        }},
-        "encoding":{"o":{"contentType":FORM,"encoding":{"c":{"style":"deepObject"}}}}
-    }});
-    let pair = |first: FormField<'static>| {
-        let fields = FormField::owned_parts(
-            "o",
-            vec![
-                Part::form_fields(vec![first]),
-                Part::form_fields(vec![
-                    field("c", json!({"tags":["a","b"]}))
-                        .array_format_if_needed(ArrayFormat::Brackets),
-                ]),
-            ],
-        )
-        .named_properties();
-        send(doc.clone(), |r| r.form_fields([fields]))
-    };
+    for open in [false, true] {
+        let text = json!({"type":"object","properties":{
+            "c":{"type":"object","additionalProperties":open,"properties":{"x":{"type":"string"}}}
+        }});
+        let collection = json!({"type":"object","properties":{
+            "c":{"type":"object","properties":{"tags":{"type":"array","items":{"type":"string"}}}}
+        }});
+        let doc = json!({(FORM): {
+            "schema":{"type":"object","properties":{
+                "o":{"type":"array","prefixItems":[text],"items":collection}
+            }},
+            "encoding":{"o":{"contentType":FORM,"encoding":{"c":{"style":"deepObject"}}}}
+        }});
+        let pair = |first: FormField<'static>| {
+            let fields = FormField::owned_parts(
+                "o",
+                vec![
+                    Part::form_fields(vec![first]),
+                    Part::form_fields(vec![
+                        field("c", json!({"tags":["a","b"]}))
+                            .array_format_if_needed(ArrayFormat::Brackets),
+                    ]),
+                ],
+            )
+            .named_properties();
+            send(doc.clone(), |r| r.form_fields([fields]))
+        };
+        let plain = || field("c", json!({"x":"keep"}));
+        let expected =
+            "o=c%255Bx%255D%3Dkeep&o=c%255Btags%255D%255B%255D%3Da%26c%255Btags%255D%255B%255D%3Db";
+        assert_eq!(pair(plain()).unwrap().1, expected);
+        assert_eq!(
+            pair(plain().array_format_if_needed(ArrayFormat::Brackets))
+                .unwrap()
+                .1,
+            expected
+        );
+        // The second position cannot supply the first position's missing choice.
+        assert!(pair(field("c", json!({"tags":["a"]}))).is_err());
+        assert!(
+            pair(
+                plain()
+                    .array_format_if_needed(ArrayFormat::Brackets)
+                    .array_format(ArrayFormat::Indices)
+            )
+            .is_err()
+        );
+        if open {
+            assert_eq!(
+                pair(plain().array_format(ArrayFormat::Indices)).unwrap().1,
+                expected
+            );
+            assert_eq!(
+                pair(plain().array_format(ArrayFormat::Brackets)).unwrap().1,
+                expected
+            );
+            let with_extra = field("c", json!({"tags":["a"]})).array_format(ArrayFormat::Brackets);
+            assert_eq!(
+                pair(with_extra).unwrap().1,
+                expected.replacen("x%255D%3Dkeep", "tags%255D%255B%255D%3Da", 1)
+            );
+            continue;
+        }
+        assert_eq!(
+            pair(plain().array_format(ArrayFormat::Brackets))
+                .unwrap_err()
+                .code(),
+            Code::InvalidSelection
+        );
+        // The first declaration offers no format. A value that would need one
+        // must not inherit the second position's format anyway.
+        assert!(
+            pair(field("c", json!({"x":["a"]})).array_format_if_needed(ArrayFormat::Brackets))
+                .is_err()
+        );
+    }
     let plain = || field("c", json!({"x":"keep"}));
-    let expected =
-        "o=c%255Bx%255D%3Dkeep&o=c%255Btags%255D%255B%255D%3Da%26c%255Btags%255D%255B%255D%3Db";
-    assert_eq!(pair(plain()).unwrap().1, expected);
-    assert_eq!(
-        pair(plain().array_format_if_needed(ArrayFormat::Brackets))
-            .unwrap()
-            .1,
-        expected
-    );
-    assert_eq!(
-        pair(plain().array_format(ArrayFormat::Brackets))
-            .unwrap_err()
-            .code(),
-        Code::InvalidSelection
-    );
-    assert!(
-        pair(
-            plain()
-                .array_format_if_needed(ArrayFormat::Brackets)
-                .array_format(ArrayFormat::Indices)
-        )
-        .is_err()
-    );
-    // The first declaration offers no format. A value that would need one
-    // must not inherit the second position's format anyway.
-    assert!(
-        pair(field("c", json!({"x":["a"]})).array_format_if_needed(ArrayFormat::Brackets)).is_err()
-    );
     let media = json!({(FORM):{"encoding":{"c":{"contentType":"application/json"}}}});
     assert_eq!(
         send(media, |r| r.form_fields([
