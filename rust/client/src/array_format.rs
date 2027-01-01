@@ -27,6 +27,9 @@ pub struct ArrayFormats {
     pub required: bool,
     /// At least one resolved root declares a collection.
     pub collection: bool,
+    /// At least one declared shape at the root is an array. A nested array
+    /// in a property or item does not imply this for the parameter itself.
+    pub root_array: bool,
     /// At least one root explicitly admits a scalar type.
     pub scalar: bool,
     /// A styled array item cannot produce exactly one pair with the field name.
@@ -154,6 +157,7 @@ const ALL: &[ArrayFormat] = &[
 ];
 pub(crate) const NONE: ArrayFormats = ArrayFormats {
     collection: false,
+    root_array: false,
     scalar: false,
     item_unrepresentable: false,
     config: Config {
@@ -424,6 +428,7 @@ pub(crate) fn inspect_alternatives(
     let mut indexed = false;
     let mut impossible = false;
     let mut collection = false;
+    let mut root_array = false;
     let mut scalar = false;
     while let Some((mut nodes, depth, item, single)) = pending.pop() {
         nodes.sort_unstable();
@@ -444,7 +449,13 @@ pub(crate) fn inspect_alternatives(
             {
                 return Ok(());
             }
-            let (types, _) = composition::local(graph, reading, FactQuery::Types, work, &source)?;
+            // A contradictory alternative cannot supply a shape. Continue to the
+            // next reading so the order of alternatives cannot hide a valid one.
+            let Ok((types, _)) =
+                composition::possible(graph, reading, FactQuery::Types, work, &source)?
+            else {
+                return Ok(());
+            };
             let accepts = |ty| matches!(&types,Some(FactValue::Types(ts)) if ts.contains(&ty));
             let mut props = BTreeMap::<String, Vec<_>>::new();
             let mut extra = Vec::new();
@@ -489,6 +500,7 @@ pub(crate) fn inspect_alternatives(
                 ]
                 .into_iter()
                 .any(accepts);
+            root_array |= depth == 0 && array;
             collection |= depth == 0 && (array || object);
             if item && (array || object) {
                 indexed = true;
@@ -553,6 +565,7 @@ pub(crate) fn inspect_alternatives(
             return Ok(ArrayFormats {
                 item_unrepresentable: true,
                 collection,
+                root_array,
                 scalar,
                 config: cfg,
                 ..NONE
@@ -561,6 +574,7 @@ pub(crate) fn inspect_alternatives(
     }
     Ok(ArrayFormats {
         collection,
+        root_array,
         scalar,
         item_unrepresentable: false,
         config: cfg,
