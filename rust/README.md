@@ -1,4 +1,4 @@
-# Dynamic OpenAPI for Rust
+# Sightread OpenAPI for Rust
 
 Load an OpenAPI description at runtime, inspect its operations, and call them
 with ordinary Rust data. The maintained packages are unpublished (`0.0.0`,
@@ -37,8 +37,8 @@ These excerpts are included from compiled examples and checked by
 
 ## Scope and verification
 
-OpenAPI and its cited RFCs are the only behavioral authority. Our choices are
-labelled client policies. The single [capability and policy matrix](client/CAPABILITIES.md)
+OpenAPI and its cited RFCs are the only behavioral authority. The guide labels choices left to the
+implementation as client policies. The single [capability and policy matrix](client/CAPABILITIES.md)
 links every row to implementation evidence and records verification scope.
 Edition admission does not establish complete feature coverage. Acquisition,
 schema evaluation, streaming and remaining codecs are open capabilities.

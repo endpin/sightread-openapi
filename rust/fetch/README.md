@@ -1,4 +1,4 @@
-# Optional finite Fetch transport
+# Sightread OpenAPI · Fetch for browsers and Workers
 
 This unpublished companion connects checked core request builders to Browser or Worker
 Fetch on wasm32-unknown-unknown. It is under qualification; raw host observations

@@ -27,5 +27,10 @@ a Rust release gate or a migration obligation. The original upstream README
 uses historical authority and product terminology only within this legacy
 scope; its upstream links are not current repository governance.
 
+For relative links in the upstream README, use the [complete corpus at the
+imported revision](https://github.com/openbindings/spec/blob/5ae3a9a997c8d5b8e5dc55a6246d38e0410281c7/conformance/binding-specs/README.md).
+The [lock file](../authority/openbindings-0.2.lock.json) lists exactly which
+files were copied into this checkout.
+
 See [LEGACY.md](../LEGACY.md) for retained jobs and exact commands. No gate or
 locked fixture is deleted, disabled or relaxed.
