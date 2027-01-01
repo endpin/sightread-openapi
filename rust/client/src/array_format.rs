@@ -514,15 +514,44 @@ pub(crate) fn inspect_alternatives(
                 if depth > 0 {
                     required = true;
                 }
-                if props.is_empty() && extra.is_empty() && !closed {
+                // Naming one member does not describe all of its siblings. A
+                // deepObject caller may choose a representation for unknown
+                // children, without changing how we encode scalar members.
+                if (props.is_empty() || cfg.style == Style::DeepObject)
+                    && extra.is_empty()
+                    && !closed
+                {
                     open = true;
+                }
+                // Closing anonymous siblings in one clause does not close a
+                // named member. A different allOf clause may describe that
+                // member with its own fallback, unless it also names it.
+                if closed && !extra.is_empty() && cfg.style == Style::DeepObject {
+                    for &node in reading {
+                        let schema = graph.value(node);
+                        let Some(fallback) = schema.get("additionalProperties") else {
+                            continue;
+                        };
+                        if fallback.as_bool().is_some() {
+                            continue;
+                        }
+                        let named = schema.get("properties");
+                        for (name, children) in &mut props {
+                            work.charge(name.len().saturating_add(1), &fallback)?;
+                            if named.as_ref().and_then(|p| p.get(name)).is_none() {
+                                children.push(key(&fallback));
+                            }
+                        }
+                    }
                 }
                 pending.extend(
                     props
                         .into_values()
                         .map(|children| (children, child_depth, false, single)),
                 );
-                if !extra.is_empty() {
+                // An allOf branch which closes this object leaves no
+                // undeclared sibling for another branch to describe.
+                if !extra.is_empty() && !(closed && cfg.style == Style::DeepObject) {
                     pending.push((extra, child_depth, false, single));
                 }
             }
