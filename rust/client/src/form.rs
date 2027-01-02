@@ -926,7 +926,7 @@ impl<'a> Work<'a> {
             emitted: 0,
             metadata: 0,
             key_data: 0,
-            facts: FactWork::new(limits, cancel),
+            facts: FactWork::for_forms(graph, limits, cancel),
         }
     }
     fn writer<'s>(&mut self, sink: Sink<'s>) -> Writer<'s, '_> {
@@ -1138,6 +1138,14 @@ fn checked_format(
     let edition32 = edition == Edition::OpenApi32;
     let offered =
         crate::array_format::inspect(work.graph, selection, config, edition32, &mut work.facts)?;
+    select_format(choice, offered, source)
+}
+
+fn select_format(
+    choice: FieldFormat,
+    offered: crate::ArrayFormats,
+    source: &Value,
+) -> Result<Option<crate::ArrayFormat>, Diagnostic> {
     if offered.formats.is_empty() {
         return if choice.if_needed {
             Ok(None)

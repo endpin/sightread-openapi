@@ -82,7 +82,7 @@ pub(crate) fn read_branches(
             ("$ref", SchemaReferenceKind::Ref),
             ("$dynamicRef", SchemaReferenceKind::DynamicRef),
         ] {
-            if keyword == "$dynamicRef" && !profile.modern() {
+            if keyword == "$dynamicRef" && (!profile.modern() || work.skip_dynamic) {
                 continue;
             }
             if let Some(edge) = value.get(keyword) {

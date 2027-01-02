@@ -405,12 +405,41 @@ pub(crate) fn inspect(
     )
 }
 
+pub(crate) fn selected_shape(
+    graph: &crate::graph::Graph,
+    roots: &crate::schema_facts::SchemaSelection,
+    cfg: Config,
+    work: &mut crate::schema_facts::FactWork<'_>,
+) -> Result<ArrayFormats, Diagnostic> {
+    read_shapes(
+        graph,
+        std::iter::once(roots.0.clone()),
+        cfg,
+        true,
+        work,
+        false,
+        Err,
+    )
+}
+
 pub(crate) fn inspect_alternatives(
     graph: &crate::graph::Graph,
     roots: impl IntoIterator<Item = Vec<crate::graph::NodeKey>>,
     cfg: Config,
     per_item: bool,
     work: &mut crate::schema_facts::FactWork<'_>,
+    issue: impl FnMut(Diagnostic) -> Result<(), Diagnostic>,
+) -> Result<ArrayFormats, Diagnostic> {
+    read_shapes(graph, roots, cfg, per_item, work, true, issue)
+}
+
+fn read_shapes(
+    graph: &crate::graph::Graph,
+    roots: impl IntoIterator<Item = Vec<crate::graph::NodeKey>>,
+    cfg: Config,
+    per_item: bool,
+    work: &mut crate::schema_facts::FactWork<'_>,
+    hints: bool,
     mut issue: impl FnMut(Diagnostic) -> Result<(), Diagnostic>,
 ) -> Result<ArrayFormats, Diagnostic> {
     use crate::{
@@ -514,15 +543,44 @@ pub(crate) fn inspect_alternatives(
                 if depth > 0 {
                     required = true;
                 }
-                if props.is_empty() && extra.is_empty() && !closed {
+                // Naming one member does not describe all of its siblings. A
+                // deepObject caller may choose a representation for unknown
+                // children, without changing how we encode scalar members.
+                if (props.is_empty() || cfg.style == Style::DeepObject)
+                    && extra.is_empty()
+                    && !closed
+                {
                     open = true;
+                }
+                // Closing anonymous siblings in one clause does not close a
+                // named member. A different allOf clause may describe that
+                // member with its own fallback, unless it also names it.
+                if closed && !extra.is_empty() && cfg.style == Style::DeepObject {
+                    for &node in reading {
+                        let schema = graph.value(node);
+                        let Some(fallback) = schema.get("additionalProperties") else {
+                            continue;
+                        };
+                        if fallback.as_bool().is_some() {
+                            continue;
+                        }
+                        let named = schema.get("properties");
+                        for (name, children) in &mut props {
+                            work.charge(name.len().saturating_add(1), &fallback)?;
+                            if named.as_ref().and_then(|p| p.get(name)).is_none() {
+                                children.push(key(&fallback));
+                            }
+                        }
+                    }
                 }
                 pending.extend(
                     props
                         .into_values()
                         .map(|children| (children, child_depth, false, single)),
                 );
-                if !extra.is_empty() {
+                // An allOf branch which closes this object leaves no
+                // undeclared sibling for another branch to describe.
+                if !extra.is_empty() && !(closed && cfg.style == Style::DeepObject) {
                     pending.push((extra, child_depth, false, single));
                 }
             }
@@ -548,13 +606,14 @@ pub(crate) fn inspect_alternatives(
         });
         match reading {
             Err(error)
-                if matches!(
-                    error.code(),
-                    Code::InvalidDeclaration
-                        | Code::UnsupportedSchema
-                        | Code::WrongReferenceKind
-                        | Code::ResourceUnavailable
-                ) =>
+                if hints
+                    && matches!(
+                        error.code(),
+                        Code::InvalidDeclaration
+                            | Code::UnsupportedSchema
+                            | Code::WrongReferenceKind
+                            | Code::ResourceUnavailable
+                    ) =>
             {
                 open = true;
             }

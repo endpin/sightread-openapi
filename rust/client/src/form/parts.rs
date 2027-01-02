@@ -336,10 +336,24 @@ impl Named<'_> {
             },
             None,
         )?;
-        let format = match (format, styled) {
-            (Some(choice), Some(config)) => {
-                checked_format(choice, &selection, config, edition, source, work)?
+        // Select the actual position first. A usable hint about other
+        // positions cannot fill in an unreadable shape for this field.
+        let selected = match styled {
+            Some(config) if self.nested && config.style == crate::style::Style::DeepObject => {
+                Some(crate::array_format::selected_shape(
+                    work.graph,
+                    &selection,
+                    config,
+                    &mut work.facts,
+                )?)
             }
+            _ => None,
+        };
+        let format = match (format, styled) {
+            (Some(choice), Some(config)) => match selected {
+                Some(offered) => select_format(choice, offered, source)?,
+                None => checked_format(choice, &selection, config, edition, source, work)?,
+            },
             (Some(_), None) => return Err(source.error(Code::InvalidSelection)),
             (None, _) => None,
         };
@@ -371,8 +385,10 @@ impl Named<'_> {
             // conventions. Collect evidence at the point of failure, with
             // the same limits. A failed optional inspection cannot replace
             // the original refusal or authorize a recommendation.
-            let formats = styled
-                .and_then(|config| {
+            let formats = selected
+                .map(|offered| offered.formats)
+                .or_else(|| {
+                    let config = styled?;
                     crate::array_format::inspect(
                         work.graph,
                         &selection,

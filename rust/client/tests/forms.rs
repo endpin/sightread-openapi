@@ -1780,7 +1780,14 @@ fn nested_long_names_respect_the_emitted_metadata_budget() {
 fn nested_array_diagnostic_keeps_the_current_position_and_its_formats() {
     let open = json!({"type":"object","properties":{"c":{"type":"object"}}});
     let shallow = json!({"type":"object","properties":{"c":{"type":"object","properties":{"x":{"type":"string"}}}}});
-    for (first, second, allows) in [(&open, &shallow, false), (&shallow, &open, true)] {
+    let mut closed = shallow.clone();
+    closed["properties"]["c"]["additionalProperties"] = json!(false);
+    for (first, second, allows) in [
+        (&open, &shallow, true),
+        (&shallow, &open, true),
+        (&open, &closed, false),
+        (&closed, &shallow, true),
+    ] {
         let doc = document(
             "3.2.1",
             "multipart/form-data",

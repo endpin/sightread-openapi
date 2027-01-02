@@ -150,15 +150,24 @@ pub(crate) fn fact(
     source: &Value,
 ) -> Result<(Option<FactValue>, Vec<NodeKey>), Diagnostic> {
     let result = schema_facts::query(graph, selection, query, work)?;
-    if !matches!(query, FactQuery::Property(_))
-        && matches!(
-            result,
-            Fact::Indeterminate {
-                reason: crate::schema::SchemaReason::Composition,
-                ..
-            }
-        )
-    {
+    // The ordinary fact query leaves a recursive edge unresolved. For 3.2
+    // form selection the composition reader skips just the active return
+    // and still examines local declarations and other branches.
+    let compose = match &result {
+        Fact::Indeterminate {
+            reason: crate::schema::SchemaReason::Composition,
+            ..
+        } => true,
+        Fact::Indeterminate {
+            reason: crate::schema::SchemaReason::RecursiveFact,
+            ..
+        } => graph
+            .contexts
+            .get(&key(source))
+            .is_some_and(|ctx| ctx.edition == Edition::OpenApi32),
+        _ => false,
+    };
+    if compose && !matches!(query, FactQuery::Property(_)) {
         use schema_facts::composition::{each, possible};
         let mut combined = None;
         let mut provenance = Vec::new();
@@ -311,7 +320,7 @@ fn described_items(
     source: &Value,
     empty: bool,
 ) -> Result<ItemSchemas, Diagnostic> {
-    use crate::schema::SchemaReason::{Composition, ConflictingFacts};
+    use crate::schema::SchemaReason::{Composition, ConflictingFacts, RecursiveFact};
     let roots = roots.unambiguous();
     match schema_facts::query(graph, &roots, FactQuery::Items, work)? {
         Fact::Known {
@@ -321,7 +330,7 @@ fn described_items(
         // Alternatives, or several lists of which one has schemas by position.
         Fact::Known { .. }
         | Fact::Indeterminate {
-            reason: Composition | ConflictingFacts,
+            reason: Composition | ConflictingFacts | RecursiveFact,
             ..
         } => item_schemas(graph, &roots, work, source, empty),
         found => fact_result(graph, found, source)
@@ -376,7 +385,9 @@ pub(crate) fn effective_coding(
         let roots = roots.unambiguous();
         match schema_facts::query(graph, &roots, query, facts)? {
             Fact::Indeterminate {
-                reason: crate::schema::SchemaReason::Composition,
+                reason:
+                    crate::schema::SchemaReason::Composition
+                    | crate::schema::SchemaReason::RecursiveFact,
                 ..
             } => schema_facts::alternatives::coding(graph, &roots, facts, source)?,
             found => fact_result(graph, found, source)?,
@@ -594,7 +605,11 @@ impl Operation {
             media,
             field,
             false,
-            &mut FactWork::new(&self.store.limits, &crate::Cancellation::default()),
+            &mut FactWork::for_forms(
+                &self.store.graph,
+                &self.store.limits,
+                &crate::Cancellation::default(),
+            ),
         )
     }
     /// Inspect the styled fields inside named URL forms of a 3.2 URL-encoded or multipart/form-data body.
@@ -685,7 +700,7 @@ impl Operation {
             return Err(media.authored.error(Code::InvalidSelection));
         }
         let graph = &self.store.graph;
-        let mut facts = FactWork::new(&self.store.limits, cancellation);
+        let mut facts = FactWork::for_forms(&self.store.graph, &self.store.limits, cancellation);
         let mut result = BTreeMap::new();
         for (name, outer) in media
             .encoding
@@ -1175,7 +1190,7 @@ impl Operation {
     ) -> Result<BodyFieldDescription, Diagnostic> {
         crate::schema::checkpoint(cancellation)?;
         let mut work = DescriptorWork::with_cancellation(&self.store.limits, cancellation);
-        let mut facts = FactWork::new(&self.store.limits, cancellation);
+        let mut facts = FactWork::for_forms(&self.store.graph, &self.store.limits, cancellation);
         let body = self
             .body_description(&mut work)?
             .ok_or_else(|| self.value().error(Code::InvalidSelection))?;

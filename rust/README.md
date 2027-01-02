@@ -6,6 +6,22 @@ with ordinary Rust data. The maintained packages are unpublished (`0.0.0`,
 [native HTTP](reqwest/README.md), and [Wasm Fetch](fetch/README.md).
 Start with the native HTTP path in the [client tutorial](client/README.md).
 
+## Inspect a callback
+
+`receivers::Catalog::inspect` reads the admitted graph. Choose a callback
+using `select` with the parent path, wire method and a chain of
+`CallbackStep` values. Each step gives the name, exact expression and
+wire method. A component can describe several uses. Ordinals are local
+to one reading and follow resource admission order.
+
+Inspect the returned operation before evaluating its target. Supply
+`Interaction::target` only the enclosing exchange's facts, including
+only declared request parameters. An absent body differs from JSON null.
+This first reader handles absolute URIs and unambiguous substitutions.
+It reports a limit or an encoding gap separately from a missing value.
+The result can contain private data. Keep it out of diagnostics. Verify
+the actual destination and authorization separately. No traffic is sent.
+
 ## Four jobs
 
 1. **Load.** `Document::parse` takes supplied JSON/YAML bytes, an optional
