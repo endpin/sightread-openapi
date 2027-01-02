@@ -18,6 +18,7 @@ mod loading;
 mod media;
 mod paths_key;
 mod prepare;
+pub mod receivers;
 /// Owning schema inspection and reference access.
 #[doc = include_str!("../SCHEMAS.md")]
 pub mod schema;

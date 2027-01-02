@@ -1707,7 +1707,11 @@ impl Operation {
         missing: Option<&mut Option<Diagnostic>>,
     ) -> Result<EffectiveOperationDescription, Diagnostic> {
         let mut work = DescriptorWork::with_cancellation(&self.store.limits, cancellation);
-        let mut facts = crate::schema_facts::FactWork::new(&self.store.limits, cancellation);
+        let mut facts = crate::schema_facts::FactWork::for_forms(
+            &self.store.graph,
+            &self.store.limits,
+            cancellation,
+        );
         let mut parameters = self.parameter_declarations(
             &crate::paths_key::fixed_names(crate::paths_key::components(self.path()).1),
             &mut work,
@@ -2679,7 +2683,8 @@ impl Operation {
                 .collect();
             let mut seen = HashSet::new();
             let cancel = crate::Cancellation::default();
-            let mut facts = crate::schema_facts::FactWork::new(
+            let mut facts = crate::schema_facts::FactWork::for_forms(
+                &self.store.graph,
                 work.limits,
                 work.cancellation.unwrap_or(&cancel),
             );

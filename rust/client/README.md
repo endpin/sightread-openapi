@@ -266,3 +266,15 @@ Their modules include the corresponding reference in rustdoc.
 For documentation changes, `python3 rust/qualification/docs.py` checks excerpts
 against compiled sources and all matrix evidence paths. Use `--write` to refresh
 excerpts after editing an example. The repository verifier runs this check.
+
+### Inspect provider-initiated operations
+
+Use `receivers::Catalog::inspect` to inspect a supplied OpenAPI 3.x document
+without a transport. Read deferred sites as well as methods. A parent path,
+wire method and the sequence of named callback uses, exact expression keys
+and wire methods select one interaction. A shared component can occur at
+several parents. The expression and the method can live in different
+resources. Resolve references against the resource that contains them.
+The operation retains the original request and response declarations.
+Treat expression keys and their source pointers as potentially sensitive.
+Inspection neither resolves a live destination nor sends a request.

@@ -282,7 +282,7 @@ fn schema(
         ("$dynamicRef", SchemaReferenceKind::DynamicRef),
     ] {
         let edge = value.get(keyword);
-        if let Some(edge) = edge.filter(|_| modern || keyword == "$ref") {
+        if let Some(edge) = edge.filter(|_| keyword == "$ref" || (modern && !work.skip_dynamic)) {
             let target = graph.schema_target(node, key(&edge), kind, work.cancellation)?;
             if target.dynamic {
                 return Err(crate::schema::schema_error(

@@ -486,6 +486,7 @@ pub struct DocumentBuilder {
     graph_limits: GraphLimits,
     seed: Option<Arc<Store>>,
     defer_duplicate_schema_anchors: bool,
+    skip_dynamic_form_references: bool,
 }
 impl DocumentBuilder {
     /// Start an empty, bounded resource set.
@@ -497,6 +498,7 @@ impl DocumentBuilder {
             graph_limits,
             seed: None,
             defer_duplicate_schema_anchors: false,
+            skip_dynamic_form_references: false,
         }
     }
     /// Share source arenas from a snapshot, without copying its semantic caches.
@@ -508,6 +510,7 @@ impl DocumentBuilder {
             graph_limits: document.0.graph.limits.clone(),
             seed: Some(document.0.clone()),
             defer_duplicate_schema_anchors: document.0.graph.defer_duplicate_schema_anchors,
+            skip_dynamic_form_references: document.0.graph.skip_dynamic_form_references,
         }
     }
     /// Keep unrelated operations usable when two schema anchor declarations
@@ -517,6 +520,14 @@ impl DocumentBuilder {
     /// Builders forked from a document inherit the selected policy.
     pub fn defer_duplicate_schema_anchors(&mut self) {
         self.defer_duplicate_schema_anchors = true;
+    }
+    /// Omit optional inspection through `$dynamicRef` when describing and
+    /// writing named forms. Local sibling declarations and `$ref` still apply.
+    /// By default the client inspects statically resolvable targets. This
+    /// setting is inherited by forked builders and does not affect ordinary
+    /// schema resolution or parameter styles outside named forms.
+    pub fn skip_dynamic_form_references(&mut self) {
+        self.skip_dynamic_form_references = true;
     }
     /// Check that a need belongs to the exact source snapshot of this transaction.
     /// Shared ResourceIds do not authorize a need from another snapshot.
@@ -968,6 +979,7 @@ impl DocumentBuilder {
             cancellation,
         )?;
         graph.defer_duplicate_schema_anchors = self.defer_duplicate_schema_anchors;
+        graph.skip_dynamic_form_references = self.skip_dynamic_form_references;
         crate::schema::SchemaIndex::build(&mut graph, &self.limits, cancellation)?;
         crate::Document::from_graph(graph, entry, self.limits, cancellation)
     }
@@ -1348,6 +1360,7 @@ pub(crate) struct Graph {
     pub(crate) entry: ResourceId,
     pub(crate) schemas: crate::schema::SchemaIndex,
     pub(crate) defer_duplicate_schema_anchors: bool,
+    pub(crate) skip_dynamic_form_references: bool,
     pub(crate) reference_count: usize,
     pub(crate) target_bytes: usize,
 }
@@ -1370,6 +1383,7 @@ impl Graph {
             untyped: Vec::new(),
             schemas: crate::schema::SchemaIndex::default(),
             defer_duplicate_schema_anchors: false,
+            skip_dynamic_form_references: false,
             reference_count: 0,
             target_bytes,
         };

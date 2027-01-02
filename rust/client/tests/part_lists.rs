@@ -920,61 +920,83 @@ fn inspect_nested_url_formats_at_each_array_position() {
 
 #[test]
 fn a_shared_format_can_be_unused_at_one_array_position() {
-    let text = json!({"type":"object","properties":{
-        "c":{"type":"object","properties":{"x":{"type":"string"}}}
-    }});
-    let collection = json!({"type":"object","properties":{
-        "c":{"type":"object","properties":{"tags":{"type":"array","items":{"type":"string"}}}}
-    }});
-    let doc = json!({(FORM): {
-        "schema":{"type":"object","properties":{
-            "o":{"type":"array","prefixItems":[text],"items":collection}
-        }},
-        "encoding":{"o":{"contentType":FORM,"encoding":{"c":{"style":"deepObject"}}}}
-    }});
-    let pair = |first: FormField<'static>| {
-        let fields = FormField::owned_parts(
-            "o",
-            vec![
-                Part::form_fields(vec![first]),
-                Part::form_fields(vec![
-                    field("c", json!({"tags":["a","b"]}))
-                        .array_format_if_needed(ArrayFormat::Brackets),
-                ]),
-            ],
-        )
-        .named_properties();
-        send(doc.clone(), |r| r.form_fields([fields]))
-    };
+    for open in [false, true] {
+        let text = json!({"type":"object","properties":{
+            "c":{"type":"object","additionalProperties":open,"properties":{"x":{"type":"string"}}}
+        }});
+        let collection = json!({"type":"object","properties":{
+            "c":{"type":"object","properties":{"tags":{"type":"array","items":{"type":"string"}}}}
+        }});
+        let doc = json!({(FORM): {
+            "schema":{"type":"object","properties":{
+                "o":{"type":"array","prefixItems":[text],"items":collection}
+            }},
+            "encoding":{"o":{"contentType":FORM,"encoding":{"c":{"style":"deepObject"}}}}
+        }});
+        let pair = |first: FormField<'static>| {
+            let fields = FormField::owned_parts(
+                "o",
+                vec![
+                    Part::form_fields(vec![first]),
+                    Part::form_fields(vec![
+                        field("c", json!({"tags":["a","b"]}))
+                            .array_format_if_needed(ArrayFormat::Brackets),
+                    ]),
+                ],
+            )
+            .named_properties();
+            send(doc.clone(), |r| r.form_fields([fields]))
+        };
+        let plain = || field("c", json!({"x":"keep"}));
+        let expected =
+            "o=c%255Bx%255D%3Dkeep&o=c%255Btags%255D%255B%255D%3Da%26c%255Btags%255D%255B%255D%3Db";
+        assert_eq!(pair(plain()).unwrap().1, expected);
+        assert_eq!(
+            pair(plain().array_format_if_needed(ArrayFormat::Brackets))
+                .unwrap()
+                .1,
+            expected
+        );
+        // The second position cannot supply the first position's missing choice.
+        assert!(pair(field("c", json!({"tags":["a"]}))).is_err());
+        assert!(
+            pair(
+                plain()
+                    .array_format_if_needed(ArrayFormat::Brackets)
+                    .array_format(ArrayFormat::Indices)
+            )
+            .is_err()
+        );
+        if open {
+            assert_eq!(
+                pair(plain().array_format(ArrayFormat::Indices)).unwrap().1,
+                expected
+            );
+            assert_eq!(
+                pair(plain().array_format(ArrayFormat::Brackets)).unwrap().1,
+                expected
+            );
+            let with_extra = field("c", json!({"tags":["a"]})).array_format(ArrayFormat::Brackets);
+            assert_eq!(
+                pair(with_extra).unwrap().1,
+                expected.replacen("x%255D%3Dkeep", "tags%255D%255B%255D%3Da", 1)
+            );
+            continue;
+        }
+        assert_eq!(
+            pair(plain().array_format(ArrayFormat::Brackets))
+                .unwrap_err()
+                .code(),
+            Code::InvalidSelection
+        );
+        // The first declaration offers no format. A value that would need one
+        // must not inherit the second position's format anyway.
+        assert!(
+            pair(field("c", json!({"x":["a"]})).array_format_if_needed(ArrayFormat::Brackets))
+                .is_err()
+        );
+    }
     let plain = || field("c", json!({"x":"keep"}));
-    let expected =
-        "o=c%255Bx%255D%3Dkeep&o=c%255Btags%255D%255B%255D%3Da%26c%255Btags%255D%255B%255D%3Db";
-    assert_eq!(pair(plain()).unwrap().1, expected);
-    assert_eq!(
-        pair(plain().array_format_if_needed(ArrayFormat::Brackets))
-            .unwrap()
-            .1,
-        expected
-    );
-    assert_eq!(
-        pair(plain().array_format(ArrayFormat::Brackets))
-            .unwrap_err()
-            .code(),
-        Code::InvalidSelection
-    );
-    assert!(
-        pair(
-            plain()
-                .array_format_if_needed(ArrayFormat::Brackets)
-                .array_format(ArrayFormat::Indices)
-        )
-        .is_err()
-    );
-    // The first declaration offers no format. A value that would need one
-    // must not inherit the second position's format anyway.
-    assert!(
-        pair(field("c", json!({"x":["a"]})).array_format_if_needed(ArrayFormat::Brackets)).is_err()
-    );
     let media = json!({(FORM):{"encoding":{"c":{"contentType":"application/json"}}}});
     assert_eq!(
         send(media, |r| r.form_fields([
@@ -1151,4 +1173,191 @@ fn an_invalid_inner_type_still_yields_an_open_hint_without_an_issue() {
     let field = &hints["o"]["c"];
     assert!(!field.required);
     assert!(field.formats.contains(&ArrayFormat::Brackets));
+}
+
+#[test]
+fn selected_nested_field_shape_must_be_readable() {
+    for (label, broken) in [
+        ("missing", json!({"$ref":"#/components/schemas/Missing"})),
+        ("bogus", json!({"type":"bogus"})),
+    ] {
+        let valid = json!({"type":"object","properties":{"x":{"type":"string"}}});
+        let spec = json!({(FORM):{
+            "encoding":{"o":{"contentType":FORM,"encoding":{"c":{"style":"deepObject"},"unused":{"style":"deepObject"}}}},
+            "schema":{"type":"object","properties":{"o":{
+                "type":"array","prefixItems":[{"type":"object","properties":{"c":valid,"unused":broken}}],
+                "items":{"type":"object","properties":{"c":broken}}
+            }}}
+        }});
+        for chosen in [false, true] {
+            for n in [1, 2] {
+                let values = (0..n)
+                    .map(|_| {
+                        let mut c = field("c", json!({"x":"keep"}));
+                        if chosen {
+                            c = c.array_format_if_needed(ArrayFormat::Brackets);
+                        }
+                        Part::form_fields(vec![c])
+                    })
+                    .collect::<Vec<_>>();
+                let f = FormField::owned_parts("o", values).named_properties();
+                let result = send(spec.clone(), |r| r.form_fields([f]));
+                if n == 1 {
+                    assert_eq!(result.unwrap().1, "o=c%255Bx%255D%3Dkeep");
+                } else {
+                    let error = result.unwrap_err();
+                    let (code, keyword) = match label {
+                        "missing" => (Code::MissingReference, "$ref"),
+                        _ => (Code::InvalidDeclaration, "type"),
+                    };
+                    assert_eq!(error.code(), code);
+                    assert_eq!(
+                        error.location().unwrap().pointer,
+                        format!(
+                            "/paths/~1/post/requestBody/content/application~1x-www-form-urlencoded/schema/properties/o/items/properties/c/{keyword}"
+                        )
+                    );
+                }
+            }
+        }
+    }
+}
+
+// Independent consumer control for Sightread 0b4a06af tests/part_lists.rs.
+// Use the existing within helper and caller-visible prepare result. No transport.
+#[test]
+fn one_selected_shape_fits_a_single_read_allowance() {
+    let name = "a".repeat(512);
+    let schema = json!({"type":"object", "properties":{(name):{"type":"string"}}});
+    let content = json!({(FORM):{
+        "encoding":{"o":{"contentType":FORM,"encoding":{"c":{"style":"deepObject"}}}},
+        "schema":{"type":"object","properties":{"o":{
+            "type":"object","properties":{"c":schema}
+        }}}
+    }});
+    for choose in [false, true] {
+        let prepare = |limit| {
+            let mut c = field("c", json!({"x":"keep"}));
+            if choose {
+                c = c.array_format_if_needed(ArrayFormat::Brackets);
+            }
+            let outer = FormField::part("o", Part::form_fields(vec![c])).named_properties();
+            within(
+                Limits {
+                    schema_fact_work: limit,
+                    ..Limits::default()
+                },
+                "3.2.1",
+                content.clone(),
+                |r| r.form_fields([outer]),
+            )
+        };
+        let expected = "o=c%255Bx%255D%3Dkeep";
+        assert_eq!(prepare(500_000).unwrap().1, expected);
+        assert_eq!(prepare(1024).unwrap().1, expected, "choice {choose}");
+        // A selected convention must still respect the work cap.
+        if choose {
+            assert_eq!(prepare(512).unwrap_err().code(), Code::Limit);
+        }
+    }
+}
+
+#[test]
+fn optional_form_inspection_preserves_siblings_and_static_references() {
+    use dynamic_openapi_client::graph::DocumentBuilder;
+    let deep =
+        json!({"type":"object","properties":{"tags":{"type":"array","items":{"type":"string"}}}});
+    for (child, always_required) in [
+        (json!({"$dynamicRef":"#/components/schemas/Deep"}), false),
+        (json!({"$ref":"#/components/schemas/Deep"}), true),
+        (
+            json!({"$dynamicRef":"#/components/schemas/Deep","properties":deep["properties"],"type":"object"}),
+            true,
+        ),
+    ] {
+        let spec = json!({
+            "openapi":"3.2.1",
+            "components":{"schemas":{"Deep":deep}},
+            "paths":{"/":{"post":{"operationId":"inspect",
+                "requestBody":{"content":{(FORM):{
+                    "encoding":{"o":{"contentType":FORM,"encoding":{"c":{"style":"deepObject"}}}},
+                    "schema":{"type":"object","properties":{"o":{
+                        "type":"object","properties":{"c":child}
+                    }}}
+                }}}
+            }}}
+        });
+        let original = Document::parse(spec.to_string(), None, Limits::default()).unwrap();
+        let mut builder = DocumentBuilder::from_document(&original);
+        builder.skip_dynamic_form_references();
+        let selected = builder.build(original.entry_resource().id()).unwrap();
+        let fork = DocumentBuilder::from_document(&selected)
+            .build(selected.entry_resource().id())
+            .unwrap();
+        for (document, required) in [
+            (&original, true),
+            (&selected, always_required),
+            (&fork, always_required),
+        ] {
+            let op = document.operation_id("inspect").unwrap();
+            let formats = op
+                .inspect_nested_body_url_formats(
+                    FORM,
+                    &dynamic_openapi_client::Cancellation::default(),
+                    |_, _, error| Err(error),
+                )
+                .unwrap();
+            assert_eq!(formats["o"]["c"].required, required, "{child}");
+        }
+    }
+}
+
+#[test]
+fn recursive_named_form_fields_keep_local_declarations() {
+    let path = "#/paths/~1/post/requestBody/content/application~1x-www-form-urlencoded/schema/properties/o";
+    let mut failed = Vec::new();
+    for (label, declaration, ok) in [
+        ("return", json!({"$ref":path}), true),
+        ("local", json!({"$ref":path,"type":"object"}), true),
+        (
+            "indirect",
+            json!({"$ref":format!("{path}/$defs/node"),"$defs":{"node":{"$ref":path}}}),
+            true,
+        ),
+        ("invalid", json!({"$ref":path,"type":"bogus"}), false),
+        (
+            "missing",
+            json!({"$ref":path,"properties":{"c":{"$ref":"#/components/schemas/Missing"}}}),
+            false,
+        ),
+        (
+            "unrelated",
+            json!({"$ref":path,"properties":{"other":{"$ref":"#/components/schemas/Missing"}}}),
+            true,
+        ),
+    ] {
+        let content = json!({(FORM):{
+            "encoding":{"o":{"contentType":FORM,"encoding":{"c":{"style":"deepObject"}}}},
+            "schema":{"type":"object","properties":{"o":declaration}}
+        }});
+        let c = field("c", json!({"x":"keep"}));
+        let outer = FormField::part("o", Part::form_fields(vec![c])).named_properties();
+        let request = send(content, |r| r.form_fields([outer]));
+        let matches = match (&request, ok) {
+            (Ok((_, bytes)), true) => bytes == "o=c%255Bx%255D%3Dkeep",
+            (Err(error), false) => {
+                error.code()
+                    == if label == "invalid" {
+                        Code::InvalidDeclaration
+                    } else {
+                        Code::MissingReference
+                    }
+            }
+            _ => false,
+        };
+        if !matches {
+            failed.push((label, request));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:?}");
 }

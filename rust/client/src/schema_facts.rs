@@ -92,6 +92,7 @@ pub(crate) struct FactWork<'a> {
     cancellation: &'a Cancellation,
     used: usize,
     hints: usize,
+    skip_dynamic: bool,
     required: HashMap<NodeKey, HashSet<String>>,
     traversal: Traversal,
     pub(crate) form_patterns: BTreeMap<NodeKey, crate::form::composition::Pattern>,
@@ -103,9 +104,20 @@ impl<'a> FactWork<'a> {
             cancellation,
             used: 0,
             hints: 0,
+            skip_dynamic: false,
             required: HashMap::new(),
             traversal: Traversal::default(),
             form_patterns: BTreeMap::new(),
+        }
+    }
+    pub(crate) fn for_forms(
+        graph: &crate::graph::Graph,
+        limits: &'a Limits,
+        cancellation: &'a Cancellation,
+    ) -> Self {
+        Self {
+            skip_dynamic: graph.skip_dynamic_form_references,
+            ..Self::new(limits, cancellation)
         }
     }
     /// Run an optional inspection under its own equal allowance, so a heavy field
@@ -283,7 +295,7 @@ fn query_inner(
         let mut children = [None; 2];
         let mut has_reference = false;
         for (index, keyword) in ["$dynamicRef", "$ref"].into_iter().enumerate() {
-            if keyword == "$dynamicRef" && !profile.modern() {
+            if keyword == "$dynamicRef" && (!profile.modern() || work.skip_dynamic) {
                 continue;
             }
             if let Some(edge) = value.get(keyword) {

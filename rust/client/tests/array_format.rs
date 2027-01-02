@@ -98,7 +98,7 @@ fn all_of_combines_the_type_with_member_declarations() {
         json!({"parameters":[{"in":"query","name":"q","style":"deepObject","schema":{"allOf":[{"type":"object"},{"properties":{"label":{"type":"string"}}}]}}]}),
     );
     let formats = op.parameters().unwrap()[0].array_formats;
-    assert!(!formats.required && formats.formats.is_empty());
+    assert!(!formats.required && !formats.formats.is_empty());
 }
 
 #[test]
@@ -197,5 +197,111 @@ fn a_collection_is_not_always_a_root_array() {
         );
         let formats = op.parameters().unwrap()[0].array_formats;
         assert_eq!(formats.root_array, expected, "{schema:?}");
+    }
+}
+
+#[test]
+fn a_named_deep_object_member_still_allows_a_choice_for_unknown_siblings() {
+    use dynamic_openapi_client::ArrayFormat::Brackets;
+    for (extra, permitted, required) in [
+        (None, true, false),
+        (Some(json!(true)), true, false),
+        (Some(json!({})), true, false),
+        (Some(json!(false)), false, false),
+        (Some(json!({"type":"string"})), false, false),
+        (
+            Some(json!({"type":"array","items":{"type":"string"}})),
+            true,
+            true,
+        ),
+    ] {
+        let mut schema = json!({"type":"object","properties":{"x":{"type":"string"}}});
+        if let Some(extra) = extra {
+            schema["additionalProperties"] = extra;
+        }
+        let op = operation(
+            "/",
+            json!({"parameters":[{"in":"query","name":"q","style":"deepObject","schema":schema}]}),
+        );
+        let formats = op.parameters().unwrap()[0].array_formats;
+        assert_eq!(formats.required, required, "{schema}");
+        assert_eq!(formats.formats.contains(&Brackets), permitted, "{schema}");
+        for (value, wire, needs) in [
+            (json!({"x":"keep"}), "q%5Bx%5D=keep", false),
+            (
+                json!({"tags":["x","x"]}),
+                "q%5Btags%5D%5B%5D=x&q%5Btags%5D%5B%5D=x",
+                true,
+            ),
+        ] {
+            for supplied in [false, true] {
+                let b = op
+                    .request()
+                    .parameter(ParameterLocation::Query, "q", &value);
+                let r = if supplied {
+                    b.array_format(Brackets)
+                } else {
+                    b
+                }
+                .prepare();
+                // The independent writer prepares this value. Requiring a
+                // choice for the entire declaration belongs to its caller.
+                if supplied && permitted || !supplied && !needs {
+                    assert_eq!(r.unwrap().target(), format!("https://api.example/?{wire}"));
+                } else {
+                    assert!(r.is_err(), "{schema} {value} {supplied}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn deep_object_choices_follow_reachable_undescribed_members() {
+    let named = json!({"type":"object","properties":{"x":{"type":"string"}}});
+    let mut closed = named.clone();
+    closed["additionalProperties"] = json!(false);
+    let check = |schema, allowed, required| {
+        let op = operation(
+            "/",
+            json!({"parameters":[{"in":"query","name":"q","style":"deepObject","schema":schema}]}),
+        );
+        let formats = op.parameters().unwrap()[0].array_formats;
+        assert_eq!(!formats.formats.is_empty(), allowed, "{schema}");
+        assert_eq!(formats.required, required, "{schema}");
+    };
+    for extra in [json!(true), json!({})] {
+        let mut open = named.clone();
+        open["additionalProperties"] = extra;
+        for pair in [json!([open, closed]), json!([closed, open])] {
+            check(json!({"allOf":pair}), false, false);
+            check(json!({"anyOf":pair}), true, false);
+        }
+    }
+    closed["properties"]["tags"] = json!({"type":"array","items":{"type":"string"}});
+    check(closed, true, true);
+}
+
+#[test]
+fn closing_extra_names_does_not_erase_another_clauses_description_of_a_named_child() {
+    let closed = json!({"properties":{"tags":{}},"additionalProperties":false});
+    let array = json!({"type":"array","items":{"type":"string"}});
+    for (other, needed) in [
+        (json!({"additionalProperties":array}), true),
+        (
+            json!({"properties":{"tags":{"type":"string"}},"additionalProperties":array}),
+            false,
+        ),
+    ] {
+        for clauses in [json!([closed, other]), json!([other, closed])] {
+            let schema = json!({"type":"object","allOf":clauses});
+            let op = operation(
+                "/",
+                json!({"parameters":[{"name":"q","in":"query","style":"deepObject","schema":schema}]}),
+            );
+            let formats = op.parameters().unwrap()[0].array_formats;
+            assert_eq!(formats.required, needed, "{schema}");
+            assert_eq!(!formats.formats.is_empty(), needed, "{schema}");
+        }
     }
 }
